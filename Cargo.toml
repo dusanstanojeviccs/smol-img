@@ -1,0 +1,83 @@
+[package]
+name = "smol-img"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/dusanstanojeviccs/smol-img"
+homepage = "https://smol-img.com"
+description = "Melt your image bytes with zero perceptible quality loss — PNG, JPEG & WebP minifier powered by SSIMULACRA2 and Butteraugli (CLI, Web Server, and Browser WASM)"
+
+[lib]
+name = "smol_img"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "smol-img"
+path = "src/main.rs"
+required-features = ["cli"]
+
+[features]
+default = ["cli"]
+cli = [
+    "dep:clap",
+    "dep:walkdir",
+    "dep:base64",
+    "dep:axum",
+    "dep:tokio",
+    "dep:tower-http",
+    "dep:zip",
+    "dep:rayon",
+]
+
+[dependencies]
+# 100% MIT / BSD / Apache-2.0 compatible core dependencies (zero GPL/AGPL!)
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+png = "0.17"
+mozjpeg-rs = { version = "0.10.0", default-features = false, features = ["fast-yuv", "imgref"] }
+zune-jpeg = "0.5"
+moxcms = "0.8"
+rgb = "0.8"
+imgref = "1.11"
+anyhow = "1.0"
+thiserror = "2.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+# CLI + HTTP server dependencies (native only via `cli` feature)
+rayon = { version = "1.10", optional = true }
+clap = { version = "4.5", features = ["derive"], optional = true }
+walkdir = { version = "2.5", optional = true }
+base64 = { version = "0.22", optional = true }
+axum = { version = "0.8", features = ["multipart"], optional = true }
+tokio = { version = "1.44", features = ["rt-multi-thread", "macros", "net", "signal"], optional = true }
+tower-http = { version = "0.6", features = ["cors", "limit"], optional = true }
+zip = { version = "2.2", default-features = false, features = ["deflate"], optional = true }
+
+# Native multi-threaded SIMD + libwebp backend (all MIT/BSD/Apache-2.0)
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+fast-ssim2 = { version = "0.10.1", features = ["rayon", "imgref"] }
+butteraugli = { version = "0.10.0", features = ["rayon", "imgref"] }
+libimgquant = "3.0.0"
+oxipng = { version = "10.2.1", default-features = false, features = ["parallel", "zopfli"] }
+webp = "0.3.1"
+
+# Browser WASM backend (single-threaded, freestanding libdeflate + Zopfli, pure-Rust WebP)
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+fast-ssim2 = { version = "0.10.1", default-features = false, features = ["imgref"] }
+butteraugli = { version = "0.10.0", default-features = false, features = ["imgref"] }
+libimgquant = { version = "3.0.0", default-features = false }
+oxipng = { version = "10.2.1", default-features = false, features = ["freestanding", "zopfli"] }
+oxideav-webp = { version = "0.4.0", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

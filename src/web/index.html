@@ -1,0 +1,1067 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>smol-img — Melt your image bytes</title>
+<link rel="icon" type="image/png" id="faviconLink" href="/smol.png">
+<style>
+  :root {
+    --bg: #f8fbff;
+    --surface: #ffffff;
+    --ink: #0f172a;
+    --muted: #64748b;
+    --line: #e2e8f0;
+    --ice: #38bdf8;
+    --ice-dark: #0284c7;
+    --ice-soft: #f0f9ff;
+    --accent: #f94119;
+    --accent-hover: #dc2f0b;
+    --green: #059669;
+    --green-soft: #ecfdf5;
+    --radius: 18px;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    background: radial-gradient(ellipse 80% 50% at 50% 0%, #e6f4ff 0%, var(--bg) 60%, #ffffff 100%);
+    color: var(--ink);
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
+  }
+
+  /* Gentle background snowflakes */
+  .snow {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 0;
+    overflow: hidden;
+  }
+  .flake {
+    position: absolute;
+    top: -24px;
+    color: #93c5fd;
+    user-select: none;
+    animation: snowfall linear infinite;
+  }
+  @keyframes snowfall {
+    0% { transform: translateY(-20px) translateX(0) rotate(0deg); opacity: 0; }
+    10% { opacity: var(--op, 0.45); }
+    90% { opacity: var(--op, 0.35); }
+    100% { transform: translateY(105vh) translateX(var(--drift, 24px)) rotate(180deg); opacity: 0; }
+  }
+
+  main {
+    position: relative;
+    z-index: 1;
+    flex: 1;
+    width: 100%;
+    max-width: 660px;
+    margin: 0 auto;
+    padding: 52px 20px 56px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+  }
+
+  /* Header */
+  header {
+    text-align: center;
+    margin-bottom: 28px;
+  }
+
+  .mascot {
+    width: 104px;
+    height: 104px;
+    object-fit: contain;
+    margin-bottom: 8px;
+    user-select: none;
+    transition: transform 0.25s ease;
+  }
+  .mascot:hover {
+    transform: translateY(-3px) rotate(-2deg);
+  }
+
+  h1 {
+    font-size: 30px;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    color: var(--ink);
+  }
+
+  .subtitle {
+    margin-top: 6px;
+    font-size: 15px;
+    color: var(--muted);
+  }
+
+  /* Dropzone */
+  .dropzone {
+    background: var(--surface);
+    border: 2px dashed #cbd5e1;
+    border-radius: 22px;
+    padding: 56px 28px;
+    text-align: center;
+    cursor: pointer;
+    box-shadow: 0 12px 36px rgba(15, 23, 42, 0.05);
+    transition: border-color 0.18s ease, background 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
+  }
+
+  .dropzone:hover,
+  .dropzone.dragover {
+    border-color: var(--ice);
+    background: var(--ice-soft);
+    transform: translateY(-1px);
+    box-shadow: 0 16px 40px rgba(56, 189, 248, 0.14);
+  }
+
+  .drop-icon {
+    width: 48px;
+    height: 48px;
+    margin: 0 auto 14px;
+    border-radius: 14px;
+    background: var(--ice-soft);
+    color: var(--ice-dark);
+    display: grid;
+    place-items: center;
+  }
+
+  .dropzone h2 {
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    color: var(--ink);
+  }
+
+  .dropzone p {
+    margin-top: 6px;
+    font-size: 13px;
+    color: var(--muted);
+  }
+
+  #fileInput { display: none; }
+
+  /* File list */
+  .results {
+    margin-top: 22px;
+    display: none;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.04);
+    overflow: hidden;
+  }
+  .results.visible { display: block; }
+
+  .row {
+    display: grid;
+    grid-template-columns: 40px minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: 14px;
+    padding: 13px 16px;
+    border-bottom: 1px solid #f1f5f9;
+  }
+  .row:last-child { border-bottom: none; }
+
+  .thumb {
+    width: 40px;
+    height: 40px;
+    border-radius: 9px;
+    object-fit: cover;
+    background: repeating-conic-gradient(#f1f5f9 0% 25%, #fff 0% 50%) 50% / 10px 10px;
+    border: 1px solid var(--line);
+  }
+
+  .file-info { min-width: 0; }
+  .file-name {
+    font-size: 14px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .file-sub {
+    margin-top: 2px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .file-sub.err { color: var(--accent); }
+
+  .progress {
+    margin-top: 6px;
+    height: 4px;
+    background: #e2e8f0;
+    border-radius: 999px;
+    overflow: hidden;
+    width: 140px;
+  }
+  .progress-bar {
+    height: 100%;
+    width: 42%;
+    background: var(--ice);
+    border-radius: 999px;
+    animation: slide 1.1s ease-in-out infinite;
+  }
+  @keyframes slide {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(340%); }
+  }
+
+  .savings {
+    text-align: right;
+    white-space: nowrap;
+  }
+  .pct {
+    display: inline-block;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--green);
+    background: var(--green-soft);
+    padding: 2px 8px;
+    border-radius: 999px;
+  }
+  .pct.same {
+    color: var(--muted);
+    background: #f1f5f9;
+  }
+
+  .row-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .icon-btn {
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+    border: 1px solid var(--line);
+    background: #fff;
+    color: var(--muted);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .icon-btn:hover { color: var(--ink); border-color: #cbd5e1; background: #f8fafc; }
+
+  .dl-btn {
+    padding: 7px 13px;
+    border-radius: 9px;
+    border: none;
+    background: var(--ink);
+    color: #fff;
+    font-size: 12px;
+    font-weight: 600;
+    text-decoration: none;
+    cursor: pointer;
+    transition: background 0.15s;
+  }
+  .dl-btn:hover { background: #1e293b; }
+
+  /* Summary bar */
+  .summary {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 13px 16px;
+    background: #f8fbff;
+    border-top: 1px solid var(--line);
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .summary.visible { display: flex; }
+  .summary strong { color: var(--ink); }
+
+  .summary-actions { display: flex; align-items: center; gap: 10px; }
+  .text-btn {
+    background: none;
+    border: none;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .text-btn:hover { color: var(--ink); }
+
+  .zip-btn {
+    padding: 8px 14px;
+    border-radius: 10px;
+    border: none;
+    background: var(--accent);
+    color: #fff;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background 0.15s;
+  }
+  .zip-btn:hover { background: var(--accent-hover); }
+
+  /* Or install locally section */
+  .divider-row {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    margin: 32px 0 18px;
+    color: #94a3b8;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+  }
+  .divider-row::before,
+  .divider-row::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: var(--line);
+  }
+
+  .install-card {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.04);
+    overflow: hidden;
+  }
+  .install-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 12px;
+    border-bottom: 1px solid #f1f5f9;
+    background: #fbfdff;
+  }
+  .shell-tabs {
+    display: inline-flex;
+    gap: 4px;
+  }
+  .shell-tabs button {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+    padding: 4px 9px;
+    border-radius: 7px;
+    cursor: pointer;
+    transition: all 0.14s;
+  }
+  .shell-tabs button.active {
+    background: var(--ice-soft);
+    color: var(--ice-dark);
+  }
+  .shell-tabs button:hover:not(.active) { color: var(--ink); }
+
+  .copy-btn {
+    border: 1px solid var(--line);
+    background: #fff;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+    padding: 4px 10px;
+    border-radius: 7px;
+    cursor: pointer;
+    transition: all 0.14s;
+  }
+  .copy-btn:hover { color: var(--ink); border-color: #cbd5e1; }
+  .copy-btn.copied { color: var(--green); border-color: #a7f3d0; background: var(--green-soft); }
+
+  .install-code {
+    padding: 13px 16px;
+    font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+    font-size: 13px;
+    color: var(--ink);
+    overflow-x: auto;
+    white-space: nowrap;
+    background: #fff;
+  }
+
+  footer {
+    position: relative;
+    z-index: 1;
+    text-align: center;
+    padding: 20px;
+    font-size: 12px;
+    color: #94a3b8;
+  }
+  footer a { color: #64748b; text-decoration: none; font-weight: 500; }
+  footer a:hover { color: var(--ink); }
+
+  /* Minimal Before / After Modal */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.72);
+    backdrop-filter: blur(6px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    z-index: 100;
+    padding: 20px;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal {
+    background: #fff;
+    border-radius: 18px;
+    width: min(960px, 100%);
+    max-height: 90vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.35);
+  }
+  .modal-head {
+    padding: 13px 18px;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 13px;
+  }
+  .modal-meta { color: var(--muted); font-size: 12px; margin-left: 8px; }
+  .modal-body {
+    flex: 1;
+    overflow: auto;
+    padding: 20px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    background: #0f172a;
+  }
+  .compare-stage {
+    position: relative;
+    overflow: hidden;
+    border-radius: 10px;
+    background: repeating-conic-gradient(#1e293b 0% 25%, #0f172a 0% 50%) 50% / 14px 14px;
+    user-select: none;
+    touch-action: none;
+    max-width: 100%;
+  }
+  .compare-stage img { display: block; pointer-events: none; }
+  .compare-after-wrap { position: absolute; inset: 0; overflow: hidden; }
+  .compare-divider {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 2px;
+    background: #fff;
+    box-shadow: 0 0 10px rgba(0, 0, 0, 0.5);
+    cursor: ew-resize;
+  }
+  .compare-handle {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    background: #fff;
+    color: var(--ink);
+    display: grid;
+    place-items: center;
+    font-size: 12px;
+    font-weight: 700;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+  }
+  .tag {
+    position: absolute;
+    top: 10px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    background: rgba(15, 23, 42, 0.78);
+    color: #fff;
+    pointer-events: none;
+  }
+  .tag-l { left: 10px; }
+  .tag-r { right: 10px; }
+  .pill-btn {
+    padding: 6px 11px;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: #fff;
+    color: var(--ink);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .pill-btn.active { background: var(--ice-soft); border-color: var(--ice); color: var(--ice-dark); }
+</style>
+<!--__SMOL_RUNTIME_CONFIG__-->
+</head>
+<body>
+<div class="snow" id="snow" aria-hidden="true"></div>
+<main>
+  <header>
+    <img class="mascot" id="heroMascot" src="/smol.png" alt="Smol">
+    <h1>smol-img</h1>
+    <p class="subtitle">Melt your image bytes. Zero visible quality loss.</p>
+  </header>
+
+  <div class="dropzone" id="dropzone">
+    <div class="drop-icon" aria-hidden="true">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+        <polyline points="17 8 12 3 7 8"/>
+        <line x1="12" y1="3" x2="12" y2="15"/>
+      </svg>
+    </div>
+    <h2>Drop your PNG, JPEG, or WebP files here</h2>
+    <p id="dropHint">Runs 100% in your browser — nothing is uploaded</p>
+    <input type="file" id="fileInput" accept="image/png,image/jpeg,image/webp" multiple>
+  </div>
+
+  <section class="results" id="results">
+    <div id="queue"></div>
+    <div class="summary" id="summary">
+      <span id="summaryText"></span>
+      <div class="summary-actions">
+        <button class="text-btn" id="clearBtn">Clear</button>
+        <button class="zip-btn" id="downloadAllBtn">Download all</button>
+      </div>
+    </div>
+  </section>
+
+  <div class="divider-row">or install locally</div>
+
+  <div class="install-card">
+    <div class="install-head">
+      <div class="shell-tabs" id="shellTabs">
+        <button data-shell="bash" class="active">macOS / Linux</button>
+        <button data-shell="ps">Windows PowerShell</button>
+      </div>
+      <button class="copy-btn" id="copyBtn">Copy</button>
+    </div>
+    <div class="install-code" id="installCmd"></div>
+  </div>
+</main>
+
+<footer>
+  <a href="https://github.com/dusanstanojeviccs/smol-img" target="_blank" rel="noopener">GitHub</a> · MIT License
+</footer>
+
+<div class="modal-backdrop" id="modal">
+  <div class="modal">
+    <div class="modal-head">
+      <div>
+        <strong id="modalTitle">Compare</strong>
+        <span class="modal-meta" id="modalStats"></span>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <button class="pill-btn" id="heatmapToggle">Diff heatmap</button>
+        <button class="pill-btn" id="closeModal">Close</button>
+      </div>
+    </div>
+    <div class="modal-body">
+      <div class="compare-stage" id="compareStage">
+        <img id="imgOrig" alt="Original">
+        <div class="compare-after-wrap" id="afterWrap">
+          <img id="imgAfter" alt="Melted">
+        </div>
+        <div class="compare-divider" id="divider">
+          <div class="compare-handle">⇄</div>
+        </div>
+        <span class="tag tag-l">Original</span>
+        <span class="tag tag-r" id="rightTag">Smol</span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const IS_WASM = window.__SMOL_MODE__ === 'wasm';
+const $ = (id) => document.getElementById(id);
+
+// Delicate drifting snowflakes in the background
+(function spawnSnowflakes() {
+  const layer = $('snow');
+  const glyphs = ['❄', '❅', '•', '❄', '•', '❆'];
+  for (let i = 0; i < 26; i++) {
+    const el = document.createElement('span');
+    el.className = 'flake';
+    el.textContent = glyphs[i % glyphs.length];
+    const size = glyphs[i % glyphs.length] === '•' ? (8 + (i % 4) * 3) : (10 + (i % 5) * 3);
+    el.style.fontSize = size + 'px';
+    el.style.left = ((i * 29 + 7) % 98) + '%';
+    el.style.setProperty('--op', (0.22 + (i % 4) * 0.09).toFixed(2));
+    el.style.setProperty('--drift', ((i % 2 === 0 ? 1 : -1) * (16 + (i % 5) * 9)) + 'px');
+    el.style.animationDuration = (11 + (i % 8) * 2.4) + 's';
+    el.style.animationDelay = (-i * 1.35) + 's';
+    layer.appendChild(el);
+  }
+})();
+
+// Install snippet for smol-img.com
+const INSTALL_CMDS = {
+  bash: "curl -fsSL https://smol-img.com/install.sh | bash",
+  ps: "& ([scriptblock]::Create((Invoke-RestMethod 'https://smol-img.com/install.sh')))",
+};
+let activeShell = 'bash';
+$('installCmd').textContent = INSTALL_CMDS.bash;
+
+$('shellTabs').addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-shell]');
+  if (!btn) return;
+  activeShell = btn.dataset.shell;
+  $('shellTabs').querySelectorAll('button').forEach(b => b.classList.toggle('active', b === btn));
+  $('installCmd').textContent = INSTALL_CMDS[activeShell];
+});
+
+$('copyBtn').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(INSTALL_CMDS[activeShell]);
+    const btn = $('copyBtn');
+    btn.textContent = 'Copied!';
+    btn.classList.add('copied');
+    setTimeout(() => { btn.textContent = 'Copy'; btn.classList.remove('copied'); }, 1600);
+  } catch (_) {}
+});
+
+const state = {
+  items: [],
+  activeItem: null,
+  split: 0.5,
+  showHeatmap: false,
+  wasmReady: false,
+};
+
+let wasmWorker = null;
+let workerReqId = 0;
+const workerPending = new Map();
+
+function initWasmWorker() {
+  const workerCode = `
+    let inst = null;
+    const dec = new TextDecoder();
+    const enc = new TextEncoder();
+
+    async function gunzipBase64(b64) {
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const ds = new DecompressionStream('gzip');
+      const stream = new Response(bytes).body.pipeThrough(ds);
+      return await new Response(stream).arrayBuffer();
+    }
+
+    function readResult() {
+      const ptr = inst.exports.wasm_result_ptr();
+      const len = inst.exports.wasm_result_len();
+      return new Uint8Array(inst.exports.memory.buffer, ptr, len).slice();
+    }
+
+    function writeBuf(u8) {
+      const ptr = inst.exports.wasm_alloc(u8.length);
+      new Uint8Array(inst.exports.memory.buffer, ptr, u8.length).set(u8);
+      return ptr;
+    }
+
+    self.onmessage = async (e) => {
+      const msg = e.data;
+      try {
+        if (msg.type === 'init') {
+          const wasmBuf = await gunzipBase64(msg.wasmGzB64);
+          const { instance } = await WebAssembly.instantiate(wasmBuf, {});
+          inst = instance;
+          self.postMessage({ type: 'ready' });
+          return;
+        }
+        if (msg.type === 'minify') {
+          const inBytes = new Uint8Array(msg.bytes);
+          const optsBytes = enc.encode(JSON.stringify(msg.opts));
+          const inPtr = writeBuf(inBytes);
+          const optsPtr = writeBuf(optsBytes);
+          const rc = inst.exports.wasm_minify(inPtr, inBytes.length, optsPtr, optsBytes.length);
+          inst.exports.wasm_dealloc(inPtr, inBytes.length);
+          inst.exports.wasm_dealloc(optsPtr, optsBytes.length);
+          const raw = readResult();
+          if (rc !== 0) throw new Error(dec.decode(raw));
+          const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+          const jsonLen = view.getUint32(0, true);
+          const result = JSON.parse(dec.decode(raw.subarray(4, 4 + jsonLen)));
+          const outBytes = raw.slice(4 + jsonLen);
+          self.postMessage({ id: msg.id, ok: true, result, bytes: outBytes.buffer }, [outBytes.buffer]);
+        } else if (msg.type === 'heatmap') {
+          const a = new Uint8Array(msg.orig);
+          const b = new Uint8Array(msg.cand);
+          const pA = writeBuf(a);
+          const pB = writeBuf(b);
+          const rc = inst.exports.wasm_heatmap(pA, a.length, pB, b.length);
+          inst.exports.wasm_dealloc(pA, a.length);
+          inst.exports.wasm_dealloc(pB, b.length);
+          const raw = readResult();
+          if (rc !== 0) throw new Error(dec.decode(raw));
+          const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+          const jsonLen = view.getUint32(0, true);
+          const pngBytes = raw.slice(4 + jsonLen);
+          self.postMessage({ id: msg.id, ok: true, bytes: pngBytes.buffer }, [pngBytes.buffer]);
+        }
+      } catch (err) {
+        self.postMessage({ id: msg.id, ok: false, error: String(err && err.message || err) });
+      }
+    };
+  `;
+
+  wasmWorker = new Worker(URL.createObjectURL(new Blob([workerCode], { type: 'application/javascript' })));
+  wasmWorker.onmessage = (e) => {
+    const msg = e.data;
+    if (msg.type === 'ready') { state.wasmReady = true; return; }
+    const p = workerPending.get(msg.id);
+    if (!p) return;
+    workerPending.delete(msg.id);
+    if (msg.ok) p.resolve(msg);
+    else p.reject(new Error(msg.error));
+  };
+  wasmWorker.postMessage({ type: 'init', wasmGzB64: window.__SMOL_WASM_GZ_B64__ });
+}
+
+function callWorker(payload, transfers = []) {
+  return new Promise((resolve, reject) => {
+    const id = ++workerReqId;
+    workerPending.set(id, { resolve, reject });
+    wasmWorker.postMessage({ ...payload, id }, transfers);
+  });
+}
+
+if (IS_WASM) {
+  if (window.__SMOL_MASCOT_URL__) {
+    $('heroMascot').src = window.__SMOL_MASCOT_URL__;
+    $('faviconLink').href = window.__SMOL_MASCOT_URL__;
+  }
+  initWasmWorker();
+} else {
+  $('dropHint').textContent = 'PNG, JPEG, or WebP — processed locally on your machine';
+}
+
+// Pure-JS Stored ZIP builder for Download All
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    t[i] = c >>> 0;
+  }
+  return t;
+})();
+
+function crc32(u8) {
+  let c = 0xffffffff;
+  for (let i = 0; i < u8.length; i++) c = CRC_TABLE[(c ^ u8[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function buildStoredZip(files) {
+  const enc = new TextEncoder();
+  const localParts = [], centralParts = [];
+  let offset = 0;
+  const seen = new Map();
+  for (const f of files) {
+    const n = (seen.get(f.name) || 0) + 1;
+    seen.set(f.name, n);
+    const nameBytes = enc.encode(n === 1 ? f.name : `${n}_${f.name}`);
+    const data = f.bytes;
+    const crc = crc32(data);
+    const lh = new Uint8Array(30 + nameBytes.length);
+    const lv = new DataView(lh.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint32(14, crc, true);
+    lv.setUint32(18, data.length, true);
+    lv.setUint32(22, data.length, true);
+    lv.setUint16(26, nameBytes.length, true);
+    lh.set(nameBytes, 30);
+    localParts.push(lh, data);
+
+    const ch = new Uint8Array(46 + nameBytes.length);
+    const cv = new DataView(ch.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true);
+    cv.setUint16(6, 20, true);
+    cv.setUint32(16, crc, true);
+    cv.setUint32(20, data.length, true);
+    cv.setUint32(24, data.length, true);
+    cv.setUint16(28, nameBytes.length, true);
+    cv.setUint32(42, offset, true);
+    ch.set(nameBytes, 46);
+    centralParts.push(ch);
+    offset += lh.length + data.length;
+  }
+  const cdSize = centralParts.reduce((a, b) => a + b.length, 0);
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(8, files.length, true);
+  ev.setUint16(10, files.length, true);
+  ev.setUint32(12, cdSize, true);
+  ev.setUint32(16, offset, true);
+  return new Blob([...localParts, ...centralParts, eocd], { type: 'application/zip' });
+}
+
+function fmtBytes(b) {
+  if (b < 1024) return b + ' B';
+  if (b < 1024 * 1024) return (b / 1024).toFixed(1) + ' KB';
+  return (b / (1024 * 1024)).toFixed(2) + ' MB';
+}
+
+function mimeFor(fmt) {
+  return fmt === 'jpeg' ? 'image/jpeg' : fmt === 'webp' ? 'image/webp' : 'image/png';
+}
+
+// Drag & Drop (supports dropping anywhere on the page)
+const dz = $('dropzone');
+dz.addEventListener('click', () => $('fileInput').click());
+window.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('dragover'); });
+window.addEventListener('dragleave', (e) => { if (e.relatedTarget === null) dz.classList.remove('dragover'); });
+window.addEventListener('drop', (e) => {
+  e.preventDefault();
+  dz.classList.remove('dragover');
+  if (e.dataTransfer && e.dataTransfer.files) handleFiles(e.dataTransfer.files);
+});
+$('fileInput').addEventListener('change', (e) => {
+  handleFiles(e.target.files);
+  e.target.value = '';
+});
+
+function handleFiles(fileList) {
+  for (const file of fileList) {
+    if (!file.type.startsWith('image/')) continue;
+    processFile(file);
+  }
+}
+
+async function processFile(file) {
+  const entry = {
+    localId: Math.random().toString(36).slice(2),
+    file,
+    origUrl: URL.createObjectURL(file),
+    origBytes: null,
+    outBytes: null,
+    outUrl: null,
+    heatmapUrl: null,
+    filename: file.name,
+    status: 'processing',
+    api: null,
+    result: null,
+    error: null,
+  };
+  state.items.unshift(entry);
+  render();
+
+  try {
+    if (IS_WASM) {
+      while (!state.wasmReady) await new Promise(r => setTimeout(r, 60));
+      entry.origBytes = new Uint8Array(await file.arrayBuffer());
+      const copy = entry.origBytes.slice();
+      const resp = await callWorker({
+        type: 'minify',
+        bytes: copy.buffer,
+        opts: { preset: 'balanced', format: 'original', ultra: false },
+      }, [copy.buffer]);
+      entry.result = resp.result;
+      entry.outBytes = new Uint8Array(resp.bytes);
+      entry.outUrl = URL.createObjectURL(new Blob([entry.outBytes], { type: mimeFor(resp.result.output_format) }));
+      entry.status = 'done';
+    } else {
+      const fd = new FormData();
+      fd.append('file', file, file.name);
+      fd.append('preset', 'balanced');
+      const resp = await fetch('/api/shrink', { method: 'POST', body: fd });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'Compression failed');
+      entry.api = data;
+      entry.result = data.result;
+      entry.filename = data.filename;
+      entry.outUrl = data.data_url;
+      entry.status = 'done';
+    }
+  } catch (err) {
+    entry.status = 'error';
+    entry.error = err.message || String(err);
+  }
+  render();
+}
+
+function render() {
+  $('results').classList.toggle('visible', state.items.length > 0);
+  const q = $('queue');
+  q.innerHTML = '';
+
+  for (const item of state.items) {
+    const row = document.createElement('div');
+    row.className = 'row';
+    if (item.status === 'processing') {
+      row.innerHTML = `
+        <img class="thumb" src="${item.origUrl}">
+        <div class="file-info">
+          <div class="file-name">${escapeHtml(item.file.name)}</div>
+          <div class="progress"><div class="progress-bar"></div></div>
+        </div>
+        <div class="savings"><span class="file-sub">${fmtBytes(item.file.size)}</span></div>
+        <div></div>`;
+    } else if (item.status === 'error') {
+      row.innerHTML = `
+        <img class="thumb" src="${item.origUrl}">
+        <div class="file-info">
+          <div class="file-name">${escapeHtml(item.file.name)}</div>
+          <div class="file-sub err">${escapeHtml(item.error)}</div>
+        </div>
+        <div></div><div></div>`;
+    } else {
+      const r = item.result;
+      const pct = Math.max(0, r.saved_percent);
+      const dlHref = IS_WASM ? item.outUrl : item.api.download_url;
+      row.innerHTML = `
+        <img class="thumb" src="${item.outUrl}">
+        <div class="file-info">
+          <div class="file-name">${escapeHtml(item.filename)}</div>
+          <div class="file-sub">${fmtBytes(r.original_bytes)} → ${fmtBytes(r.minified_bytes)}</div>
+        </div>
+        <div class="savings">
+          <span class="pct ${r.saved_bytes > 0 ? '' : 'same'}">${r.saved_bytes > 0 ? '-' + pct.toFixed(0) + '%' : '0%'}</span>
+        </div>
+        <div class="row-actions">
+          <button class="icon-btn" title="Compare before & after" data-inspect="${item.localId}">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+          </button>
+          <a class="dl-btn" href="${dlHref}" download="${escapeHtml(item.filename)}">Download</a>
+        </div>`;
+    }
+    q.appendChild(row);
+  }
+
+  const done = state.items.filter(i => i.status === 'done');
+  $('summary').classList.toggle('visible', done.length > 0);
+  if (done.length > 0) {
+    const origTotal = done.reduce((a, i) => a + i.result.original_bytes, 0);
+    const miniTotal = done.reduce((a, i) => a + i.result.minified_bytes, 0);
+    const saved = Math.max(0, origTotal - miniTotal);
+    const pct = origTotal > 0 ? (saved / origTotal) * 100 : 0;
+    $('summaryText').innerHTML = `Smol melted <strong>${fmtBytes(saved)}</strong> (-${pct.toFixed(0)}%)`;
+    $('downloadAllBtn').style.display = done.length > 1 ? 'inline-block' : 'none';
+  }
+}
+
+$('queue').addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-inspect]');
+  if (!btn) return;
+  const item = state.items.find(i => i.localId === btn.dataset.inspect);
+  if (item) openModal(item);
+});
+
+$('clearBtn').addEventListener('click', () => { state.items = []; render(); });
+
+$('downloadAllBtn').addEventListener('click', async () => {
+  const done = state.items.filter(i => i.status === 'done');
+  if (!done.length) return;
+  let blob;
+  if (IS_WASM) {
+    blob = buildStoredZip(done.map(i => ({ name: i.filename, bytes: i.outBytes })));
+  } else {
+    const resp = await fetch('/api/zip', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids: done.map(i => i.api.id) }),
+    });
+    if (!resp.ok) return;
+    blob = await resp.blob();
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'smol-melted.zip';
+  a.click();
+});
+
+// Before / After comparison modal
+function openModal(item) {
+  state.activeItem = item;
+  state.split = 0.5;
+  state.showHeatmap = false;
+  $('heatmapToggle').classList.remove('active');
+  $('rightTag').textContent = 'Smol';
+
+  const r = item.result;
+  $('modalTitle').textContent = item.filename;
+  $('modalStats').textContent = `${fmtBytes(r.original_bytes)} → ${fmtBytes(r.minified_bytes)} (-${r.saved_percent.toFixed(1)}%) · SSIM2 ${r.score.ssimulacra2.toFixed(1)}`;
+  $('imgOrig').src = item.origUrl;
+  $('imgAfter').src = item.outUrl;
+  $('imgOrig').onload = () => fitStage();
+  $('modal').classList.add('open');
+}
+
+function fitStage() {
+  const item = state.activeItem;
+  if (!item) return;
+  const natW = item.result.width, natH = item.result.height;
+  const scale = Math.min(1, Math.min(880, window.innerWidth - 80) / natW, (window.innerHeight * 0.68) / natH);
+  const w = Math.round(natW * scale), h = Math.round(natH * scale);
+  const stage = $('compareStage');
+  stage.style.width = w + 'px'; stage.style.height = h + 'px';
+  $('imgOrig').style.width = w + 'px'; $('imgOrig').style.height = h + 'px';
+  $('imgAfter').style.width = w + 'px'; $('imgAfter').style.height = h + 'px';
+  updateSplit(state.split);
+}
+
+function updateSplit(t) {
+  state.split = Math.max(0, Math.min(1, t));
+  const pct = (state.split * 100).toFixed(2) + '%';
+  $('afterWrap').style.clipPath = `inset(0 0 0 ${pct})`;
+  $('divider').style.left = pct;
+}
+
+let dragging = false;
+const stage = $('compareStage');
+stage.addEventListener('pointerdown', (e) => {
+  dragging = true; stage.setPointerCapture(e.pointerId);
+  const r = stage.getBoundingClientRect();
+  updateSplit((e.clientX - r.left) / r.width);
+});
+stage.addEventListener('pointermove', (e) => {
+  if (!dragging) return;
+  const r = stage.getBoundingClientRect();
+  updateSplit((e.clientX - r.left) / r.width);
+});
+stage.addEventListener('pointerup', () => { dragging = false; });
+
+$('heatmapToggle').addEventListener('click', async () => {
+  const item = state.activeItem;
+  if (!item) return;
+  state.showHeatmap = !state.showHeatmap;
+  $('heatmapToggle').classList.toggle('active', state.showHeatmap);
+  if (state.showHeatmap) {
+    $('rightTag').textContent = 'Computing...';
+    if (IS_WASM) {
+      if (!item.heatmapUrl) {
+        const a = item.origBytes.slice(), b = item.outBytes.slice();
+        const resp = await callWorker({ type: 'heatmap', orig: a.buffer, cand: b.buffer }, [a.buffer, b.buffer]);
+        item.heatmapUrl = URL.createObjectURL(new Blob([resp.bytes], { type: 'image/png' }));
+      }
+      $('imgAfter').src = item.heatmapUrl;
+    } else {
+      $('imgAfter').src = item.api.heatmap_url;
+    }
+    $('rightTag').textContent = 'Diff heatmap';
+  } else {
+    $('imgAfter').src = item.outUrl;
+    $('rightTag').textContent = 'Smol';
+  }
+});
+
+$('closeModal').addEventListener('click', () => $('modal').classList.remove('open'));
+$('modal').addEventListener('click', (e) => { if (e.target === $('modal')) $('modal').classList.remove('open'); });
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+}
+</script>
+</body>
+</html>
