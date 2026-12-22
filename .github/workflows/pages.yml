@@ -43,7 +43,7 @@ jobs:
       - name: Build single-HTML WASM demo, CNAME, llms.txt & installer
         run: |
           python3 scripts/build_demo.py
-          ls -lh docs/index.html docs/install.sh docs/llms.txt docs/llm.txt docs/CNAME
+          ls -lh docs/index.html docs/og.png docs/install.sh docs/llms.txt docs/llm.txt docs/CNAME
 
       - uses: actions/configure-pages@v5
 

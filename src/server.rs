@@ -27,6 +27,7 @@ use crate::{MinifyConfig, MinifyResult, Preset, compare_image_bytes, minify_byte
 
 const INDEX_HTML: &str = include_str!("web/index.html");
 const SMOL_PNG: &[u8] = include_bytes!("../assets/smol.png");
+const OG_PNG: &[u8] = include_bytes!("../assets/og.png");
 const MAX_STORED_ITEMS: usize = 64;
 
 struct StoredImage {
@@ -90,6 +91,7 @@ pub async fn run_server(host: &str, port: u16) -> Result<()> {
     let app = Router::new()
         .route("/", get(serve_index))
         .route("/smol.png", get(serve_mascot))
+        .route("/og.png", get(serve_og))
         .route("/api/health", get(health))
         .route("/api/shrink", post(api_shrink))
         .route("/api/shrink/raw", post(api_shrink_raw))
@@ -119,6 +121,13 @@ async fn serve_mascot() -> Response {
     headers.insert(header::CONTENT_TYPE, "image/png".parse().unwrap());
     headers.insert(header::CACHE_CONTROL, "public, max-age=86400".parse().unwrap());
     (StatusCode::OK, headers, SMOL_PNG).into_response()
+}
+
+async fn serve_og() -> Response {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_TYPE, "image/png".parse().unwrap());
+    headers.insert(header::CACHE_CONTROL, "public, max-age=86400".parse().unwrap());
+    (StatusCode::OK, headers, OG_PNG).into_response()
 }
 
 async fn health() -> impl IntoResponse {

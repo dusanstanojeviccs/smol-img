@@ -68,7 +68,11 @@ window.__SMOL_MASCOT_URL__ = "{mascot_data_url}";
     OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     OUT_PATH.write_text(out_html, encoding="utf-8")
 
-    # Keep docs/install.sh, docs/llms.txt, docs/llm.txt, and docs/CNAME synced for GitHub Pages
+    # Keep docs/og.png, docs/install.sh, docs/llms.txt, docs/llm.txt, and docs/CNAME synced for GitHub Pages
+    og_src = ROOT / "assets/og.png"
+    if og_src.exists():
+        (OUT_PATH.parent / "og.png").write_bytes(og_src.read_bytes())
+
     install_src = ROOT / "scripts/install.sh"
     if install_src.exists():
         (OUT_PATH.parent / "install.sh").write_bytes(install_src.read_bytes())
