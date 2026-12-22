@@ -1,0 +1,146 @@
+name: Release Binaries
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            bin: smol-img
+            musl: true
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            bin: smol-img
+            musl: true
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            bin: smol-img
+            musl: false
+          - os: macos-15
+            target: aarch64-apple-darwin
+            bin: smol-img
+            musl: false
+          - os: windows-2022
+            target: x86_64-pc-windows-msvc
+            bin: smol-img.exe
+            musl: false
+
+    runs-on: ${{ matrix.os }}
+    env:
+      CC_x86_64_unknown_linux_musl: musl-gcc
+      CC_aarch64_unknown_linux_musl: musl-gcc
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Install musl-tools
+        if: matrix.musl
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Run tests
+        run: cargo test --release --locked
+
+      - name: Build release binary
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Package tarball
+        shell: bash
+        run: |
+          set -euo pipefail
+          pkg="smol-img-${{ matrix.target }}"
+          mkdir -p "release/$pkg"
+          cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "release/$pkg/${{ matrix.bin }}"
+          cp LICENSE README.md "release/$pkg/"
+          tar -czf "release/${pkg}.tar.gz" -C release "$pkg"
+          rm -rf "release/$pkg"
+
+      - name: Smoke-test Unix installer
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd release && sha256sum *.tar.gz > checksums.txt)
+          test_bin="$(mktemp -d)"
+          SMOL_IMG_RELEASES_URL="file://$PWD/release" \
+          SMOL_IMG_INSTALL_DIR="$test_bin" \
+          bash scripts/install.sh
+          "$test_bin/smol-img" --version
+          rm -rf "$test_bin" release/checksums.txt
+
+      - name: Smoke-test Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = "smol-img-${{ matrix.target }}.tar.gz"
+          $hash = (Get-FileHash "release/$archive" -Algorithm SHA256).Hash.ToLower()
+          Set-Content -NoNewline -Path "release/checksums.txt" -Value "$hash  $archive`n"
+          $env:SMOL_IMG_RELEASE_DIR = (Resolve-Path release).Path
+          $env:SMOL_IMG_INSTALL_DIR = Join-Path $env:RUNNER_TEMP 'smol-test-bin'
+          & ([scriptblock]::Create((Get-Content -Raw scripts/install.sh)))
+          Remove-Item "release/checksums.txt"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.target }}
+          path: release/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          merge-multiple: true
+          path: release
+
+      - name: Generate SHA-256 checksums
+        working-directory: release
+        run: sha256sum *.tar.gz > checksums.txt
+
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: release/*.tar.gz
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$RELEASE_TAG" >/dev/null 2>&1 || \
+            gh release create "$RELEASE_TAG" --verify-tag --draft --generate-notes
+          gh release upload "$RELEASE_TAG" release/*.tar.gz release/checksums.txt --clobber
+          gh release edit "$RELEASE_TAG" --draft=false
