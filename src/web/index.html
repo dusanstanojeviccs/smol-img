@@ -195,17 +195,22 @@
 
   .progress {
     margin-top: 6px;
-    height: 4px;
+    height: 5px;
     background: #e2e8f0;
     border-radius: 999px;
     overflow: hidden;
-    width: 140px;
+    width: 100%;
+    max-width: 240px;
   }
   .progress-bar {
     height: 100%;
-    width: 42%;
-    background: var(--ice);
+    width: 4%;
+    background: linear-gradient(90deg, var(--ice), var(--ice-dark));
     border-radius: 999px;
+    transition: width 0.25s ease;
+  }
+  .progress-bar.indeterminate {
+    width: 40%;
     animation: slide 1.1s ease-in-out infinite;
   }
   @keyframes slide {
@@ -295,14 +300,31 @@
     padding: 8px 14px;
     border-radius: 10px;
     border: none;
-    background: var(--accent);
+    background: var(--ice-dark);
     color: #fff;
     font-size: 12px;
     font-weight: 700;
     cursor: pointer;
     transition: background 0.15s;
   }
-  .zip-btn:hover { background: var(--accent-hover); }
+  .zip-btn:hover { background: #0369a1; }
+
+  .folder-pick {
+    margin-top: 10px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .folder-pick button {
+    background: none;
+    border: none;
+    color: var(--ice-dark);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  .folder-pick button:hover { color: #0369a1; }
 
   /* Or install locally section */
   .divider-row {
@@ -496,6 +518,21 @@
     cursor: pointer;
   }
   .pill-btn.active { background: var(--ice-soft); border-color: var(--ice); color: var(--ice-dark); }
+  .heatmap-legend {
+    display: none;
+    margin-top: 12px;
+    align-items: center;
+    gap: 10px;
+    font-size: 12px;
+    color: #cbd5e1;
+  }
+  .heatmap-legend.visible { display: flex; }
+  .heatmap-ramp {
+    width: 160px;
+    height: 8px;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #334155 0%, #1d4ed8 20%, #10b981 42%, #f59e0b 70%, #ef4444 100%);
+  }
 </style>
 <!--__SMOL_RUNTIME_CONFIG__-->
 </head>
@@ -516,9 +553,11 @@
         <line x1="12" y1="3" x2="12" y2="15"/>
       </svg>
     </div>
-    <h2>Drop your PNG, JPEG, or WebP files here</h2>
+    <h2>Drop PNG, JPEG, WebP, ZIP files, or folders here</h2>
     <p id="dropHint">Runs 100% in your browser — nothing is uploaded</p>
-    <input type="file" id="fileInput" accept="image/png,image/jpeg,image/webp" multiple>
+    <div class="folder-pick"><button type="button" id="folderBtn">or select a folder</button></div>
+    <input type="file" id="fileInput" accept="image/png,image/jpeg,image/webp,.zip,application/zip" multiple>
+    <input type="file" id="folderInput" webkitdirectory directory multiple style="display:none">
   </div>
 
   <section class="results" id="results">
@@ -573,6 +612,11 @@
         </div>
         <span class="tag tag-l">Original</span>
         <span class="tag tag-r" id="rightTag">Smol</span>
+      </div>
+      <div class="heatmap-legend" id="heatmapLegend">
+        <span>0.0 (identical)</span>
+        <div class="heatmap-ramp"></div>
+        <span>1.0 (imperceptible) → 2.0+ (visible)</span>
       </div>
     </div>
   </div>
@@ -642,6 +686,7 @@ const workerPending = new Map();
 function initWasmWorker() {
   const workerCode = `
     let inst = null;
+    let activeId = null;
     const dec = new TextDecoder();
     const enc = new TextEncoder();
 
@@ -671,12 +716,22 @@ function initWasmWorker() {
       try {
         if (msg.type === 'init') {
           const wasmBuf = await gunzipBase64(msg.wasmGzB64);
-          const { instance } = await WebAssembly.instantiate(wasmBuf, {});
+          const imports = {
+            env: {
+              js_on_progress(pct, ptr, len) {
+                if (!inst || activeId == null) return;
+                const stage = dec.decode(new Uint8Array(inst.exports.memory.buffer, ptr, len));
+                self.postMessage({ id: activeId, type: 'progress', pct, stage });
+              },
+            },
+          };
+          const { instance } = await WebAssembly.instantiate(wasmBuf, imports);
           inst = instance;
           self.postMessage({ type: 'ready' });
           return;
         }
         if (msg.type === 'minify') {
+          activeId = msg.id;
           const inBytes = new Uint8Array(msg.bytes);
           const optsBytes = enc.encode(JSON.stringify(msg.opts));
           const inPtr = writeBuf(inBytes);
@@ -684,6 +739,7 @@ function initWasmWorker() {
           const rc = inst.exports.wasm_minify(inPtr, inBytes.length, optsPtr, optsBytes.length);
           inst.exports.wasm_dealloc(inPtr, inBytes.length);
           inst.exports.wasm_dealloc(optsPtr, optsBytes.length);
+          activeId = null;
           const raw = readResult();
           if (rc !== 0) throw new Error(dec.decode(raw));
           const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
@@ -707,6 +763,7 @@ function initWasmWorker() {
           self.postMessage({ id: msg.id, ok: true, bytes: pngBytes.buffer }, [pngBytes.buffer]);
         }
       } catch (err) {
+        activeId = null;
         self.postMessage({ id: msg.id, ok: false, error: String(err && err.message || err) });
       }
     };
@@ -718,6 +775,10 @@ function initWasmWorker() {
     if (msg.type === 'ready') { state.wasmReady = true; return; }
     const p = workerPending.get(msg.id);
     if (!p) return;
+    if (msg.type === 'progress') {
+      if (p.onProgress) p.onProgress(msg.pct, msg.stage);
+      return;
+    }
     workerPending.delete(msg.id);
     if (msg.ok) p.resolve(msg);
     else p.reject(new Error(msg.error));
@@ -725,10 +786,10 @@ function initWasmWorker() {
   wasmWorker.postMessage({ type: 'init', wasmGzB64: window.__SMOL_WASM_GZ_B64__ });
 }
 
-function callWorker(payload, transfers = []) {
+function callWorker(payload, transfers = [], onProgress = null) {
   return new Promise((resolve, reject) => {
     const id = ++workerReqId;
-    workerPending.set(id, { resolve, reject });
+    workerPending.set(id, { resolve, reject, onProgress });
     wasmWorker.postMessage({ ...payload, id }, transfers);
   });
 }
@@ -817,25 +878,158 @@ function mimeFor(fmt) {
   return fmt === 'jpeg' ? 'image/jpeg' : fmt === 'webp' ? 'image/webp' : 'image/png';
 }
 
-// Drag & Drop (supports dropping anywhere on the page)
+// Pure-JS ZIP Extractor (supports Stored + Deflate via native DecompressionStream('deflate-raw'))
+function isSupportedImageName(name) {
+  const lower = name.toLowerCase();
+  if (lower.startsWith('__macosx/') || lower.includes('/__macosx/')) return false;
+  const base = lower.split('/').pop() || '';
+  if (!base || base.startsWith('.')) return false;
+  return /\.(png|jpe?g|webp)$/.test(base);
+}
+
+function mimeFromName(name) {
+  const lower = name.toLowerCase();
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  return 'image/png';
+}
+
+async function extractImagesFromZip(zipFile) {
+  const buf = await zipFile.arrayBuffer();
+  const u8 = new Uint8Array(buf);
+  const view = new DataView(buf);
+  const dec = new TextDecoder();
+
+  // Locate End of Central Directory (EOCD)
+  let eocd = -1;
+  for (let i = u8.length - 22; i >= Math.max(0, u8.length - 65557); i--) {
+    if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) return [];
+
+  const cdEntries = view.getUint16(eocd + 10, true);
+  let pos = view.getUint32(eocd + 16, true);
+  const files = [];
+
+  for (let i = 0; i < cdEntries && pos + 46 <= u8.length; i++) {
+    if (view.getUint32(pos, true) !== 0x02014b50) break;
+    const method = view.getUint16(pos + 10, true);
+    const compSize = view.getUint32(pos + 20, true);
+    const nameLen = view.getUint16(pos + 28, true);
+    const extraLen = view.getUint16(pos + 30, true);
+    const commentLen = view.getUint16(pos + 32, true);
+    const localOffset = view.getUint32(pos + 42, true);
+    const entryName = dec.decode(u8.subarray(pos + 46, pos + 46 + nameLen));
+    pos += 46 + nameLen + extraLen + commentLen;
+
+    if (entryName.endsWith('/') || !isSupportedImageName(entryName)) continue;
+    if (localOffset + 30 > u8.length || view.getUint32(localOffset, true) !== 0x04034b50) continue;
+
+    const lNameLen = view.getUint16(localOffset + 26, true);
+    const lExtraLen = view.getUint16(localOffset + 28, true);
+    const dataStart = localOffset + 30 + lNameLen + lExtraLen;
+    const compBytes = u8.subarray(dataStart, dataStart + compSize);
+
+    let rawBytes;
+    if (method === 0) {
+      rawBytes = compBytes.slice();
+    } else if (method === 8) {
+      const ds = new DecompressionStream('deflate-raw');
+      const stream = new Response(compBytes).body.pipeThrough(ds);
+      rawBytes = new Uint8Array(await new Response(stream).arrayBuffer());
+    } else {
+      continue;
+    }
+
+    const baseName = entryName.split('/').pop();
+    const f = new File([rawBytes], baseName, { type: mimeFromName(baseName) });
+    f._relPath = entryName;
+    files.push(f);
+  }
+  return files;
+}
+
+// Recursive folder entry traversal for dropped folders
+async function collectEntriesFromEntry(entry, prefix = '') {
+  if (entry.isFile) {
+    const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+    file._relPath = prefix ? `${prefix}/${file.name}` : file.name;
+    return [file];
+  }
+  if (entry.isDirectory) {
+    const reader = entry.createReader();
+    const all = [];
+    while (true) {
+      const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+      if (!batch.length) break;
+      for (const child of batch) {
+        const sub = await collectEntriesFromEntry(child, prefix ? `${prefix}/${entry.name}` : entry.name);
+        all.push(...sub);
+      }
+    }
+    return all;
+  }
+  return [];
+}
+
+// Drag & Drop (supports images, ZIP archives, and nested folders anywhere on the page)
 const dz = $('dropzone');
-dz.addEventListener('click', () => $('fileInput').click());
+dz.addEventListener('click', (e) => {
+  if (e.target.closest('#folderBtn')) return;
+  $('fileInput').click();
+});
+$('folderBtn').addEventListener('click', (e) => {
+  e.stopPropagation();
+  $('folderInput').click();
+});
 window.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('dragover'); });
 window.addEventListener('dragleave', (e) => { if (e.relatedTarget === null) dz.classList.remove('dragover'); });
-window.addEventListener('drop', (e) => {
+window.addEventListener('drop', async (e) => {
   e.preventDefault();
   dz.classList.remove('dragover');
-  if (e.dataTransfer && e.dataTransfer.files) handleFiles(e.dataTransfer.files);
+  if (!e.dataTransfer) return;
+  const items = Array.from(e.dataTransfer.items || []);
+  const entries = items
+    .map(it => (typeof it.webkitGetAsEntry === 'function' ? it.webkitGetAsEntry() : null))
+    .filter(Boolean);
+  if (entries.length > 0) {
+    const collected = [];
+    for (const ent of entries) {
+      collected.push(...await collectEntriesFromEntry(ent));
+    }
+    await handleFiles(collected);
+  } else if (e.dataTransfer.files) {
+    await handleFiles(Array.from(e.dataTransfer.files));
+  }
 });
 $('fileInput').addEventListener('change', (e) => {
-  handleFiles(e.target.files);
+  handleFiles(Array.from(e.target.files));
+  e.target.value = '';
+});
+$('folderInput').addEventListener('change', (e) => {
+  const files = Array.from(e.target.files).map(f => {
+    if (f.webkitRelativePath) f._relPath = f.webkitRelativePath;
+    return f;
+  });
+  handleFiles(files);
   e.target.value = '';
 });
 
-function handleFiles(fileList) {
+async function handleFiles(fileList) {
   for (const file of fileList) {
-    if (!file.type.startsWith('image/')) continue;
-    processFile(file);
+    const lower = file.name.toLowerCase();
+    if (lower.endsWith('.zip') || file.type === 'application/zip' || file.type === 'application/x-zip-compressed') {
+      try {
+        const inner = await extractImagesFromZip(file);
+        for (const imgFile of inner) processFile(imgFile);
+      } catch (err) {
+        console.error('Failed to unpack zip:', err);
+      }
+      continue;
+    }
+    if (isSupportedImageName(file._relPath || file.name) || file.type.startsWith('image/')) {
+      processFile(file);
+    }
   }
 }
 
@@ -849,7 +1043,11 @@ async function processFile(file) {
     outUrl: null,
     heatmapUrl: null,
     filename: file.name,
+    zipPath: file._relPath || file.name,
     status: 'processing',
+    progress: 0,
+    stage: IS_WASM ? 'Starting...' : 'Melting...',
+    startedAt: null,
     api: null,
     result: null,
     error: null,
@@ -860,13 +1058,22 @@ async function processFile(file) {
   try {
     if (IS_WASM) {
       while (!state.wasmReady) await new Promise(r => setTimeout(r, 60));
+      entry.startedAt = performance.now();
       entry.origBytes = new Uint8Array(await file.arrayBuffer());
       const copy = entry.origBytes.slice();
-      const resp = await callWorker({
-        type: 'minify',
-        bytes: copy.buffer,
-        opts: { preset: 'balanced', format: 'original', ultra: false },
-      }, [copy.buffer]);
+      const resp = await callWorker(
+        {
+          type: 'minify',
+          bytes: copy.buffer,
+          opts: { preset: 'balanced', format: 'original', ultra: false },
+        },
+        [copy.buffer],
+        (pct, stage) => {
+          entry.progress = pct;
+          entry.stage = stage;
+          render();
+        }
+      );
       entry.result = resp.result;
       entry.outBytes = new Uint8Array(resp.bytes);
       entry.outUrl = URL.createObjectURL(new Blob([entry.outBytes], { type: mimeFor(resp.result.output_format) }));
@@ -891,6 +1098,14 @@ async function processFile(file) {
   render();
 }
 
+function formatEta(item) {
+  if (!item.startedAt || item.progress < 12 || item.progress >= 99) return '';
+  const elapsedSec = (performance.now() - item.startedAt) / 1000;
+  if (elapsedSec < 0.35) return '';
+  const rem = Math.max(1, Math.round((elapsedSec * (100 - item.progress)) / item.progress));
+  return ` · ~${rem}s left`;
+}
+
 function render() {
   $('results').classList.toggle('visible', state.items.length > 0);
   const q = $('queue');
@@ -900,11 +1115,17 @@ function render() {
     const row = document.createElement('div');
     row.className = 'row';
     if (item.status === 'processing') {
+      const hasPct = IS_WASM && item.progress > 0;
+      const pctLabel = hasPct ? `${item.progress}% · ${escapeHtml(item.stage)}${formatEta(item)}` : escapeHtml(item.stage);
+      const barHtml = hasPct
+        ? `<div class="progress-bar" style="width:${Math.min(100, Math.max(4, item.progress))}%"></div>`
+        : `<div class="progress-bar indeterminate"></div>`;
       row.innerHTML = `
         <img class="thumb" src="${item.origUrl}">
         <div class="file-info">
           <div class="file-name">${escapeHtml(item.file.name)}</div>
-          <div class="progress"><div class="progress-bar"></div></div>
+          <div class="file-sub">${pctLabel}</div>
+          <div class="progress">${barHtml}</div>
         </div>
         <div class="savings"><span class="file-sub">${fmtBytes(item.file.size)}</span></div>
         <div></div>`;
@@ -965,7 +1186,7 @@ $('downloadAllBtn').addEventListener('click', async () => {
   if (!done.length) return;
   let blob;
   if (IS_WASM) {
-    blob = buildStoredZip(done.map(i => ({ name: i.filename, bytes: i.outBytes })));
+    blob = buildStoredZip(done.map(i => ({ name: i.zipPath || i.filename, bytes: i.outBytes })));
   } else {
     const resp = await fetch('/api/zip', {
       method: 'POST',
@@ -987,6 +1208,7 @@ function openModal(item) {
   state.split = 0.5;
   state.showHeatmap = false;
   $('heatmapToggle').classList.remove('active');
+  $('heatmapLegend').classList.remove('visible');
   $('rightTag').textContent = 'Smol';
 
   const r = item.result;
@@ -1037,6 +1259,7 @@ $('heatmapToggle').addEventListener('click', async () => {
   if (!item) return;
   state.showHeatmap = !state.showHeatmap;
   $('heatmapToggle').classList.toggle('active', state.showHeatmap);
+  $('heatmapLegend').classList.toggle('visible', state.showHeatmap);
   if (state.showHeatmap) {
     $('rightTag').textContent = 'Computing...';
     if (IS_WASM) {
@@ -1049,7 +1272,8 @@ $('heatmapToggle').addEventListener('click', async () => {
     } else {
       $('imgAfter').src = item.api.heatmap_url;
     }
-    $('rightTag').textContent = 'Diff heatmap';
+    const maxDiff = item.result.score.butteraugli_max;
+    $('rightTag').textContent = maxDiff < 0.01 ? 'Lossless · 0.00 diff' : `Diff heatmap (max ${maxDiff.toFixed(2)})`;
   } else {
     $('imgAfter').src = item.outUrl;
     $('rightTag').textContent = 'Smol';

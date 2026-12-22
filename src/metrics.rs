@@ -379,10 +379,20 @@ pub fn generate_butteraugli_heatmap(
     let mut heatmap = vec![0u8; w * h * 3];
     if let Some(diffmap) = res.diffmap {
         for (i, &val) in diffmap.buf().iter().enumerate().take(w * h) {
-            let (r, g, b) = butteraugli_color_ramp(val);
-            heatmap[i * 3] = r;
-            heatmap[i * 3 + 1] = g;
-            heatmap[i * 3 + 2] = b;
+            // Subtle dimmed grayscale underlay of the original image so the user always sees
+            // where on the image differences occur (and lossless 0.0 regions don't look like a
+            // broken black box).
+            let or = orig_rgb[i * 3] as f32;
+            let og = orig_rgb[i * 3 + 1] as f32;
+            let ob = orig_rgb[i * 3 + 2] as f32;
+            let luma = (0.299 * or + 0.587 * og + 0.114 * ob) * 0.30 + 12.0;
+
+            let (hr, hg, hb) = butteraugli_color_ramp(val);
+            // Smooth blend: 0.0 -> pure dimmed underlay; >= 1.0 -> strong perceptual heat overlay
+            let alpha = (val / 1.15).clamp(0.0, 0.92);
+            heatmap[i * 3] = (luma * (1.0 - alpha) + hr as f32 * alpha).round().clamp(0.0, 255.0) as u8;
+            heatmap[i * 3 + 1] = (luma * (1.0 - alpha) + hg as f32 * alpha).round().clamp(0.0, 255.0) as u8;
+            heatmap[i * 3 + 2] = (luma * (1.0 - alpha) + hb as f32 * alpha).round().clamp(0.0, 255.0) as u8;
         }
     }
     Ok((heatmap, score))

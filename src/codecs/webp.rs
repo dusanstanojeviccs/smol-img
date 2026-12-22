@@ -32,6 +32,7 @@ pub fn optimize_webp(
     decoded: &DecodedImage,
     reference: &PerceptualReference,
     opts: WebpOptions,
+    on_progress: crate::ProgressCallback<'_>,
 ) -> Result<CodecOutput> {
     let rgb_owned = if !decoded.has_alpha {
         Some(rgba_to_rgb(&decoded.rgba))
@@ -62,7 +63,8 @@ pub fn optimize_webp(
     let mut best_lossy: Option<(Vec<u8>, PerceptualScore, f32)> = None;
 
     // 6-step binary search narrows quality to ~0.8 resolution.
-    for _ in 0..6 {
+    for step in 0..6u8 {
+        on_progress(24 + step * 10, "Finding optimal WebP quality");
         let mid = (lo + hi) * 0.5;
         iterations += 1;
 
@@ -86,6 +88,7 @@ pub fn optimize_webp(
     }
 
     // Also compute Lossless WebP (VP8L) and pick whichever is strictly smaller.
+    on_progress(86, "Checking lossless WebP");
     iterations += 1;
     let lossless_bytes = encode_webp_lossless(&encoder, opts.method)?;
 
@@ -117,6 +120,7 @@ pub fn optimize_webp(
     decoded: &DecodedImage,
     reference: &PerceptualReference,
     opts: WebpOptions,
+    on_progress: crate::ProgressCallback<'_>,
 ) -> Result<CodecOutput> {
     let effort = if opts.method >= 6 { 4u8 } else { 2u8 };
 
@@ -152,7 +156,8 @@ pub fn optimize_webp(
     let mut hi = 98.0_f32;
     let mut best_lossy: Option<(Vec<u8>, PerceptualScore, f32)> = None;
 
-    for _ in 0..6 {
+    for step in 0..6u8 {
+        on_progress(24 + step * 10, "Finding optimal WebP quality");
         let mid = (lo + hi) * 0.5;
         iterations += 1;
 
@@ -185,6 +190,7 @@ pub fn optimize_webp(
         }
     }
 
+    on_progress(86, "Checking lossless WebP");
     iterations += 1;
     let lossless_bytes = encode_lossless()?;
 

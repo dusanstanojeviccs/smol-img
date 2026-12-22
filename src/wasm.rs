@@ -9,7 +9,14 @@ use std::cell::RefCell;
 use serde::Deserialize;
 
 use crate::codecs::ImageFormat;
-use crate::{MinifyConfig, Preset, compare_image_bytes, minify_bytes};
+use crate::{MinifyConfig, Preset, compare_image_bytes, minify_bytes_with_progress};
+
+#[link(wasm_import_module = "env")]
+unsafe extern "C" {
+    /// Host callback imported from JS Web Worker (`env.js_on_progress`) to report
+    /// live compression progress (`0..=100`, UTF-8 stage label).
+    fn js_on_progress(pct: u32, stage_ptr: *const u8, stage_len: u32);
+}
 
 thread_local! {
     static RESULT_BUF: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
@@ -131,7 +138,14 @@ pub unsafe extern "C" fn wasm_minify(
         never_inflate: true,
     };
 
-    match minify_bytes(input, config) {
+    let on_progress = |pct: u8, stage: &str| {
+        // SAFETY: Passes valid pointer & length into WASM linear memory for synchronous read by JS host.
+        unsafe {
+            js_on_progress(pct as u32, stage.as_ptr(), stage.len() as u32);
+        }
+    };
+
+    match minify_bytes_with_progress(input, config, &on_progress) {
         Ok(res) => match serde_json::to_vec(&res) {
             Ok(json) => store_ok(&json, &res.bytes),
             Err(e) => store_err(&format!("JSON serialization error: {e}")),

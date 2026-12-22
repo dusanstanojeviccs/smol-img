@@ -36,6 +36,7 @@ pub fn optimize_jpeg(
     decoded: &DecodedImage,
     reference: &PerceptualReference,
     opts: JpegOptions,
+    on_progress: crate::ProgressCallback<'_>,
 ) -> Result<CodecOutput> {
     // JPEG is opaque; if converting an RGBA image, composite cleanly over white.
     let rgb = if decoded.has_alpha {
@@ -85,6 +86,9 @@ pub fn optimize_jpeg(
         eval_ref,
         gate,
         &mut total_iters,
+        on_progress,
+        25,
+        75,
     )?;
 
     // 2. Smart Chroma Escalation:
@@ -107,6 +111,9 @@ pub fn optimize_jpeg(
             eval_ref,
             gate,
             &mut total_iters,
+            on_progress,
+            78,
+            95,
         )?
     {
         best = match best {
@@ -164,6 +171,9 @@ fn search_mozjpeg(
     eval_ref: &PerceptualReference,
     gate: PerceptualGate,
     iters: &mut u32,
+    on_progress: crate::ProgressCallback<'_>,
+    pct_start: u8,
+    pct_end: u8,
 ) -> Result<Option<JpegCandidate>> {
     let mut lo = 42u8;
     let mut hi = 97u8;
@@ -171,10 +181,12 @@ fn search_mozjpeg(
     let mut highest_seen: Option<JpegCandidate> = None;
 
     // 6-step binary search narrows [42..97] to 1 quality point precision!
-    for step in 0..6 {
+    for step in 0..6u8 {
         if hi <= lo {
             break;
         }
+        let pct = pct_start + ((pct_end - pct_start) as u16 * step as u16 / 6) as u8;
+        on_progress(pct, "Finding optimal JPEG quality");
         let mid = lo + (hi - lo) / 2;
         *iters += 1;
 

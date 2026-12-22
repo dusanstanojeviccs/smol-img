@@ -177,3 +177,4 @@ case ":${PATH}:" in
     printf '  export PATH="%s:$PATH"\n' "$install_dir"
     ;;
 esac
+#>

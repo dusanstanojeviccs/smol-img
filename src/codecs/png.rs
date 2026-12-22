@@ -42,6 +42,7 @@ pub fn optimize_png(
     decoded: &DecodedImage,
     reference: &PerceptualReference,
     opts: PngOptions,
+    on_progress: crate::ProgressCallback<'_>,
 ) -> Result<CodecOutput> {
     // Use fast libdeflate during candidate selection; only run expensive Zopfli ONCE on the winner!
     let fast_oxi_opts = build_oxipng_options(opts.oxipng_level.min(4), false);
@@ -52,6 +53,7 @@ pub fn optimize_png(
 
     // Fast path: strictly lossless requested OR already <= 256 unique colors (lossless indexed!).
     if opts.gate.is_none() || unique_colors <= 256 {
+        on_progress(55, "Optimizing lossless PNG");
         let lossless_bytes = encode_lossless_png(orig_bytes, decoded, &final_oxi_opts)?;
         let strategy = if unique_colors <= 256 {
             format!(
@@ -73,6 +75,7 @@ pub fn optimize_png(
     }
 
     // Fast lossless baseline for size comparison (never wastes Zopfli time on rejected lossless PNG)
+    on_progress(24, "Measuring lossless baseline");
     let fast_lossless_bytes = encode_lossless_png(orig_bytes, decoded, &fast_oxi_opts)?;
 
     let gate = opts.gate.unwrap();
@@ -91,7 +94,8 @@ pub fn optimize_png(
     //    - 0.40: ideal for crisp UI, text, and flat vector graphics (avoids flat-area speckle)
     let mut best_256: Option<(Vec<libimgquant::RGBA>, Vec<u8>, PerceptualScore, f32)> = None;
 
-    for &dither in &[0.85f32, 0.40f32] {
+    for (di, &dither) in [0.85f32, 0.40f32].iter().enumerate() {
+        on_progress(34 + (di as u8) * 12, "Quantizing palette");
         iterations += 1;
         if let Some((pal, idx, score)) = quantize_and_score(
             &liq_pixels,
@@ -184,10 +188,11 @@ pub fn optimize_png(
     if best_colors > 16 {
         let mut lo: u32 = 16;
         let mut hi: u32 = best_colors;
-        for _ in 0..4 {
+        for step in 0..4u8 {
             if hi.saturating_sub(lo) <= 12 {
                 break;
             }
+            on_progress(55 + step * 7, "Shrinking palette");
             let mid = (lo + hi) / 2;
             iterations += 1;
             if let Some((pal, idx, score)) = quantize_and_score(
@@ -216,6 +221,7 @@ pub fn optimize_png(
 
     // 5. Compare DEFLATE size of reduced palette vs 256-color palette (fewer colors can occasionally
     //    increase dithering entropy; always pick the strictly smaller bitstream!).
+    on_progress(86, "Optimizing PNG compression");
     let reduced_fast = encode_indexed_png(
         decoded.width,
         decoded.height,

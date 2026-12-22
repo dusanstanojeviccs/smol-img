@@ -117,17 +117,31 @@ pub struct MinifyResult {
     pub elapsed_ms: u64,
 }
 
+/// Progress callback: `(percent 0..=100, human_stage_label)`.
+pub type ProgressCallback<'a> = &'a dyn Fn(u8, &str);
+
 /// Minify an image from raw bytes with full perceptual quality guarantees.
 pub fn minify_bytes(input: &[u8], config: MinifyConfig) -> Result<MinifyResult> {
+    minify_bytes_with_progress(input, config, &|_, _| {})
+}
+
+/// Minify an image from raw bytes while reporting real-time progress `(0..=100, stage)`.
+pub fn minify_bytes_with_progress(
+    input: &[u8],
+    config: MinifyConfig,
+    on_progress: ProgressCallback<'_>,
+) -> Result<MinifyResult> {
     #[cfg(not(target_arch = "wasm32"))]
     let start = Instant::now();
 
+    on_progress(5, "Decoding image");
     let input_format = ImageFormat::detect(input).ok_or_else(|| {
         anyhow::anyhow!("Unsupported or unrecognized image format (supported: PNG, JPEG, WebP)")
     })?;
     let output_format = config.output_format.unwrap_or(input_format);
 
     let decoded = decode_to_rgba(input, input_format)?;
+    on_progress(14, "Analyzing perceptual baseline");
     let reference = PerceptualReference::from_rgba(&decoded.rgba, decoded.width, decoded.height)?;
 
     let gate = match config.custom_gate {
@@ -149,6 +163,7 @@ pub fn minify_bytes(input: &[u8], config: MinifyConfig) -> Result<MinifyResult> 
                 zopfli: config.ultra,
                 oxipng_level: if config.ultra { 6 } else { 3 },
             },
+            on_progress,
         )?,
         ImageFormat::Jpeg => optimize_jpeg(
             &decoded,
@@ -157,6 +172,7 @@ pub fn minify_bytes(input: &[u8], config: MinifyConfig) -> Result<MinifyResult> 
                 gate,
                 ultra: config.ultra,
             },
+            on_progress,
         )?,
         ImageFormat::Webp => optimize_webp(
             &decoded,
@@ -165,8 +181,11 @@ pub fn minify_bytes(input: &[u8], config: MinifyConfig) -> Result<MinifyResult> 
                 gate,
                 method: if config.ultra { 6 } else { 4 },
             },
+            on_progress,
         )?,
     };
+
+    on_progress(100, "Done");
 
     let original_bytes = input.len();
     let (final_bytes, final_score, final_strategy, kept_original) = if config.never_inflate
