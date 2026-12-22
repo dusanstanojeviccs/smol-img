@@ -192,6 +192,21 @@
     color: var(--muted);
   }
   .file-sub.err { color: var(--accent); }
+  .status-line {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .mini-spinner {
+    width: 12px;
+    height: 12px;
+    border: 2px solid #cbd5e1;
+    border-top-color: var(--ice-dark);
+    border-radius: 50%;
+    animation: spin 0.75s linear infinite;
+    flex-shrink: 0;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
 
   .progress {
     margin-top: 6px;
@@ -204,18 +219,10 @@
   }
   .progress-bar {
     height: 100%;
-    width: 4%;
+    width: 0%;
     background: linear-gradient(90deg, var(--ice), var(--ice-dark));
     border-radius: 999px;
     transition: width 0.25s ease;
-  }
-  .progress-bar.indeterminate {
-    width: 40%;
-    animation: slide 1.1s ease-in-out infinite;
-  }
-  @keyframes slide {
-    0% { transform: translateX(-100%); }
-    100% { transform: translateX(340%); }
   }
 
   .savings {
@@ -1058,7 +1065,6 @@ async function processFile(file) {
   try {
     if (IS_WASM) {
       while (!state.wasmReady) await new Promise(r => setTimeout(r, 60));
-      entry.startedAt = performance.now();
       entry.origBytes = new Uint8Array(await file.arrayBuffer());
       const copy = entry.origBytes.slice();
       const resp = await callWorker(
@@ -1069,9 +1075,15 @@ async function processFile(file) {
         },
         [copy.buffer],
         (pct, stage) => {
+          const firstTick = entry.progress === 0;
+          if (!entry.startedAt) entry.startedAt = performance.now();
           entry.progress = pct;
           entry.stage = stage;
-          render();
+          if (firstTick) {
+            render();
+          } else {
+            updateRowProgress(entry);
+          }
         }
       );
       entry.result = resp.result;
@@ -1106,6 +1118,15 @@ function formatEta(item) {
   return ` · ~${rem}s left`;
 }
 
+function updateRowProgress(item) {
+  const row = document.querySelector(`.row[data-row-id="${item.localId}"]`);
+  if (!row) { render(); return; }
+  const sub = row.querySelector('.file-sub');
+  const bar = row.querySelector('.progress-bar');
+  if (sub) sub.textContent = `${item.progress}% · ${item.stage}${formatEta(item)}`;
+  if (bar) bar.style.width = `${Math.min(100, Math.max(4, item.progress))}%`;
+}
+
 function render() {
   $('results').classList.toggle('visible', state.items.length > 0);
   const q = $('queue');
@@ -1114,21 +1135,30 @@ function render() {
   for (const item of state.items) {
     const row = document.createElement('div');
     row.className = 'row';
+    row.dataset.rowId = item.localId;
     if (item.status === 'processing') {
       const hasPct = IS_WASM && item.progress > 0;
-      const pctLabel = hasPct ? `${item.progress}% · ${escapeHtml(item.stage)}${formatEta(item)}` : escapeHtml(item.stage);
-      const barHtml = hasPct
-        ? `<div class="progress-bar" style="width:${Math.min(100, Math.max(4, item.progress))}%"></div>`
-        : `<div class="progress-bar indeterminate"></div>`;
-      row.innerHTML = `
-        <img class="thumb" src="${item.origUrl}">
-        <div class="file-info">
-          <div class="file-name">${escapeHtml(item.file.name)}</div>
-          <div class="file-sub">${pctLabel}</div>
-          <div class="progress">${barHtml}</div>
-        </div>
-        <div class="savings"><span class="file-sub">${fmtBytes(item.file.size)}</span></div>
-        <div></div>`;
+      if (hasPct) {
+        const pctLabel = `${item.progress}% · ${escapeHtml(item.stage)}${formatEta(item)}`;
+        row.innerHTML = `
+          <img class="thumb" src="${item.origUrl}">
+          <div class="file-info">
+            <div class="file-name">${escapeHtml(item.file.name)}</div>
+            <div class="file-sub">${pctLabel}</div>
+            <div class="progress"><div class="progress-bar" style="width:${Math.min(100, Math.max(4, item.progress))}%"></div></div>
+          </div>
+          <div class="savings"><span class="file-sub">${fmtBytes(item.file.size)}</span></div>
+          <div></div>`;
+      } else {
+        row.innerHTML = `
+          <img class="thumb" src="${item.origUrl}">
+          <div class="file-info">
+            <div class="file-name">${escapeHtml(item.file.name)}</div>
+            <div class="file-sub"><span class="status-line"><span class="mini-spinner" aria-hidden="true"></span><span>${escapeHtml(item.stage)}</span></span></div>
+          </div>
+          <div class="savings"><span class="file-sub">${fmtBytes(item.file.size)}</span></div>
+          <div></div>`;
+      }
     } else if (item.status === 'error') {
       row.innerHTML = `
         <img class="thumb" src="${item.origUrl}">
