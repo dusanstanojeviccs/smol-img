@@ -1,4 +1,7 @@
 /target
+/packages/smol-img-next/wasm/
+/packages/smol-img-next/LICENSE
+/packages/smol-img-next/node_modules/
 **/*.rs.bk
 *.swp
 .DS_Store

@@ -68,14 +68,30 @@ window.__SMOL_MASCOT_URL__ = "{mascot_data_url}";
     OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     OUT_PATH.write_text(out_html, encoding="utf-8")
 
-    # Keep docs/install.sh and docs/CNAME synced for GitHub Pages custom domain
+    # Keep docs/install.sh, docs/llms.txt, docs/llm.txt, and docs/CNAME synced for GitHub Pages
     install_src = ROOT / "scripts/install.sh"
     if install_src.exists():
         (OUT_PATH.parent / "install.sh").write_bytes(install_src.read_bytes())
 
+    llms_src = ROOT / "llms.txt"
+    if llms_src.exists():
+        llms_bytes = llms_src.read_bytes()
+        (OUT_PATH.parent / "llms.txt").write_bytes(llms_bytes)
+        (OUT_PATH.parent / "llm.txt").write_bytes(llms_bytes)
+
     cname_domain = os.environ.get("SMOL_CNAME", "smol-img.com").strip()
     if cname_domain:
         (OUT_PATH.parent / "CNAME").write_text(cname_domain + "\n", encoding="utf-8")
+
+    # Also bundle gzipped WASM + LICENSE into packages/smol-img-next for local tests & npm publishing
+    npm_pkg_dir = ROOT / "packages/smol-img-next"
+    if npm_pkg_dir.exists():
+        wasm_dir = npm_pkg_dir / "wasm"
+        wasm_dir.mkdir(parents=True, exist_ok=True)
+        (wasm_dir / "smol_img.wasm.gz").write_bytes(wasm_gz)
+        license_src = ROOT / "LICENSE"
+        if license_src.exists():
+            (npm_pkg_dir / "LICENSE").write_bytes(license_src.read_bytes())
 
     print(f"WASM raw:      {len(wasm_bytes)/1024:.1f} KB")
     print(f"WASM gzipped:  {len(wasm_gz)/1024:.1f} KB")

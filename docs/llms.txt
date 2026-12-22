@@ -1,0 +1,129 @@
+# smol-img
+
+> Perceptual image minifier for PNG, JPEG, and WebP verified by SSIMULACRA2 + Butteraugli (zero visible quality drop, automatic Display P3 -> sRGB color management, MIT licensed).
+> Website: https://smol-img.com
+> Repository: https://github.com/dusanstanojeviccs/smol-img
+
+This file tells AI coding agents how to install `smol-img`, configure its local MCP server, integrate the Next.js build-time plugin, and use the CLI correctly.
+
+---
+
+## 1. Install the local binary (CLI + MCP server)
+
+Run the polyglot installer (no Rust/Cargo required; downloads prebuilt release binary with SHA-256 verification):
+
+- **macOS / Linux / Windows Git Bash:**
+  ```sh
+  curl -fsSL https://smol-img.com/install.sh | bash
+  ```
+- **Windows PowerShell:**
+  ```powershell
+  & ([scriptblock]::Create((Invoke-RestMethod 'https://smol-img.com/install.sh')))
+  ```
+
+Verify installation:
+```sh
+smol-img --version
+```
+On Linux/macOS it installs to `~/.local/bin/smol-img`. Ensure `~/.local/bin` is on `PATH`.
+
+---
+
+## 2. Configure the local MCP server
+
+`smol-img mcp` runs a zero-dependency stdio MCP server (JSON-RPC 2.0) locally on the user's machine.
+
+### Claude Code
+```sh
+claude mcp add smol-img -- smol-img mcp
+```
+
+### Cursor / Windsurf / Antigravity / Codex / Generic MCP JSON
+Add to your MCP config (`~/.cursor/mcp.json`, `~/.codex/config.toml`, or client MCP settings):
+```json
+{
+  "mcpServers": {
+    "smol-img": {
+      "command": "smol-img",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+### MCP Tools Exposed
+1. `minify_image`: Minify a single PNG/JPEG/WebP file.
+   - Args: `path` (required), `out_path` (optional), `in_place` (boolean, default `false`), `preset` (`"balanced"` | `"visually-lossless"` | `"strict"` | `"lossless"`, default `"balanced"`), `format` (`"png"` | `"jpeg"` | `"webp"`, optional), `ultra` (boolean, default `false`).
+2. `minify_directory`: Recursively minify all PNG/JPEG/WebP images in a folder in parallel.
+   - Args: `dir` (required), `out_dir` (optional) or `in_place: true`, `preset`, `format`, `ultra`.
+3. `compare_images`: Compute SSIMULACRA2, Butteraugli (3-norm and max), and PSNR between two images; optionally export a blended Butteraugli diff heatmap PNG (`heatmap_out_path`).
+4. `inspect_image`: Return format, pixel dimensions, byte size, alpha presence, and whether a non-sRGB ICC profile (e.g. Display P3) is embedded.
+
+---
+
+## 3. Add the Next.js build-time plugin (`smol-img-next`)
+
+`smol-img-next` bundles `smol-img`'s WebAssembly SIMD128 engine directly — zero native binaries or `node-gyp` needed, works on Vercel, Netlify, Cloudflare, Docker, macOS, Linux, and Windows.
+
+### Install
+```sh
+npm install -D smol-img-next
+```
+
+### Webpack (Next.js `next.config.mjs` or `next.config.ts`)
+Automatically minifies imported `.png`, `.jpg`, `.jpeg`, `.webp` assets during `next build` (skipped in `next dev`, cached by SHA-256 in `.next/cache/smol-img`):
+```js
+import { withSmolImg } from 'smol-img-next';
+
+export default withSmolImg({
+  // existing Next.js config
+}, {
+  preset: 'balanced', // 'balanced' | 'visually-lossless' | 'strict' | 'lossless'
+});
+```
+
+### Turbopack / Static Exports (`output: 'export'`) / `public/` folder
+Turbopack does not execute `nextConfig.webpack`. Add a `postbuild` or `prebuild` script in `package.json`:
+```json
+{
+  "scripts": {
+    "build": "next build",
+    "postbuild": "smol-img-next --dir out"
+  }
+}
+```
+Or run on `public/`:
+```sh
+npx smol-img-next --dir public
+```
+
+---
+
+## 4. Direct CLI usage
+
+```sh
+# Minify files or folders in parallel (writes <stem>.smol.<ext> unless --out-dir or --in-place)
+smol-img melt ./public --in-place --preset balanced
+
+# Convert PNGs to WebP
+smol-img melt ./images --out-dir ./webp --format webp
+
+# Maximum compression (Zopfli PNG + exhaustive MozJPEG trellis + WebP method 6)
+smol-img melt hero.png --in-place --ultra
+
+# Compare perceptual similarity and generate a Butteraugli heatmap
+smol-img compare before.png after.png --heatmap diff.png
+
+# Start local web UI + REST API (POST /api/shrink/raw)
+smol-img serve --port 3000
+```
+
+---
+
+## 5. Guidance for AI Agents
+
+- Default to `preset: "balanced"` for general web assets (SSIMULACRA2 >= 82, Butteraugli 3-norm <= 1.55 — matches or beats TinyPNG with no visible quality loss).
+- Use `preset: "visually-lossless"` (SSIMULACRA2 >= 88, Butteraugli 3-norm <= 1.15) for crisp hero illustrations, photography, or design-critical assets.
+- Use `preset: "lossless"` when bit-for-bit pixel identity is required (SSIMULACRA2 = 100.0).
+- `smol-img` never inflates files: if an image is already optimal in its format, the original bytes are preserved untouched.
+- For Next.js apps: inspect `package.json` and `next.config.*` first. If the app uses Webpack, wrap the config with `withSmolImg()`. If it uses Turbopack (`next build --turbopack` or Next.js 16 default) or serves images from `public/`, add `"postbuild": "smol-img-next --dir out"` (for static export) or `"prebuild": "smol-img-next --dir public"`.

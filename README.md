@@ -48,9 +48,28 @@ curl -fsSL https://smol-img.com/install.sh | bash
 # Melt images or folders in parallel
 smol-img melt ./images --out-dir ./smol
 
+# Run as a local MCP server (Claude Code, Cursor, Codex, etc.)
+smol-img mcp
+
 # Launch the local web UI + REST API
 smol-img serve --port 3000
 ```
+
+### Next.js Plugin (`smol-img-next`)
+
+```sh
+npm install -D smol-img-next
+```
+
+```js
+// next.config.mjs
+import { withSmolImg } from 'smol-img-next';
+export default withSmolImg({ /* your Next.js config */ });
+```
+
+### AI Agents (`llms.txt`)
+
+Point any AI coding agent at **[`https://smol-img.com/llms.txt`](https://smol-img.com/llms.txt)** (also `/llm.txt`) for zero-guesswork setup of the CLI, local MCP server, and Next.js plugin.
 
 Or build from source: `cargo build --release` (and `python3 scripts/build_demo.py` to rebuild [`docs/index.html`](docs/index.html)).
 

@@ -7,6 +7,8 @@
 pub mod codecs;
 pub mod metrics;
 #[cfg(feature = "cli")]
+pub mod mcp;
+#[cfg(feature = "cli")]
 pub mod server;
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;

@@ -144,3 +144,53 @@ jobs:
             gh release create "$RELEASE_TAG" --verify-tag --draft --generate-notes
           gh release upload "$RELEASE_TAG" release/*.tar.gz release/checksums.txt --clobber
           gh release edit "$RELEASE_TAG" --draft=false
+
+  npm-publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Ensure npm >= 11.5.1 for OIDC Trusted Publishing
+        run: |
+          npm install -g npm@latest
+          npm --version
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: wasm-npm
+
+      - name: Install clang for freestanding libdeflate wasm32
+        run: sudo apt-get update && sudo apt-get install -y clang
+
+      - name: Build WASM bundle for smol-img-next
+        run: python3 scripts/build_demo.py
+
+      - name: Sync npm package version to release tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        working-directory: packages/smol-img-next
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          version="${RELEASE_TAG#v}"
+          npm version "$version" --no-git-tag-version --allow-same-version
+
+      - name: Run smol-img-next tests
+        working-directory: packages/smol-img-next
+        run: npm test
+
+      - name: Publish smol-img-next to npm via OIDC Trusted Publishing
+        if: startsWith(github.ref, 'refs/tags/v')
+        working-directory: packages/smol-img-next
+        run: npm publish --provenance --access public

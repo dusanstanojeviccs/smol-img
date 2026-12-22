@@ -130,6 +130,9 @@ enum Commands {
         port: u16,
     },
 
+    /// Run a local stdio MCP server for AI agents (Claude Code, Cursor, Codex, etc.)
+    Mcp,
+
     /// Run a built-in benchmark across synthetic image archetypes
     Bench {
         /// Preset to benchmark
@@ -225,6 +228,9 @@ async fn main() -> Result<()> {
         }
         Commands::Serve { host, port } => {
             smol_img::server::run_server(&host, port).await?;
+        }
+        Commands::Mcp => {
+            smol_img::mcp::run_stdio_mcp()?;
         }
         Commands::Bench { preset, ultra } => {
             run_builtin_benchmark(preset.into(), ultra)?;
