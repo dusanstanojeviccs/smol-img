@@ -25,10 +25,31 @@ use crate::metrics::{
 /// Options controlling JPEG minification.
 #[derive(Debug, Clone, Copy)]
 pub struct JpegOptions {
-    /// If `None`, uses near-lossless Q96 4:4:4 progressive encoding.
+    /// Required perceptual quality gate. Passing `None` is rejected because re-encoding
+    /// pixels to DCT JPEG is inherently lossy.
     pub gate: Option<PerceptualGate>,
     /// Enable ultra mode: uses `Preset::ProgressiveSmallest` (exhaustive trellis + scan search).
     pub ultra: bool,
+}
+
+/// Error returned when no re-encoded JPEG candidate satisfies the requested [`PerceptualGate`].
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "No JPEG candidate satisfied the perceptual gate (required SSIMULACRA2 >= {:.2}, Butteraugli 3-norm <= {:.3}, max <= {:.3}{})",
+    gate.min_ssimulacra2,
+    gate.max_butteraugli_pnorm3,
+    gate.max_butteraugli_max,
+    best_score
+        .map(|s| format!(
+            ", best measured SSIMULACRA2 = {:.2}, Butteraugli 3-norm = {:.3}, max = {:.3}",
+            s.ssimulacra2, s.butteraugli_pnorm3, s.butteraugli_max
+        ))
+        .unwrap_or_default()
+)]
+pub struct JpegQualityGateError {
+    pub gate: PerceptualGate,
+    pub best_score: Option<PerceptualScore>,
+    pub iterations: u32,
 }
 
 /// Optimize an image to JPEG using perceptually-guided binary search.
@@ -38,6 +59,10 @@ pub fn optimize_jpeg(
     opts: JpegOptions,
     on_progress: crate::ProgressCallback<'_>,
 ) -> Result<CodecOutput> {
+    let Some(gate) = opts.gate else {
+        anyhow::bail!("Mathematically lossless JPEG encoding from decoded pixels is not supported");
+    };
+
     // JPEG is opaque; if converting an RGBA image, composite cleanly over white.
     let rgb = if decoded.has_alpha {
         composite_rgba_on_bg(&decoded.rgba, 255)
@@ -45,7 +70,7 @@ pub fn optimize_jpeg(
         rgba_to_rgb(&decoded.rgba)
     };
 
-    let opaque_ref_owned = if decoded.has_alpha {
+    let opaque_ref_owned = if decoded.has_alpha && reference.has_alpha() {
         Some(PerceptualReference::from_rgba(
             &crate::metrics::rgb_to_rgba(&rgb),
             decoded.width,
@@ -62,22 +87,10 @@ pub fn optimize_jpeg(
         MozPreset::ProgressiveBalanced
     };
 
-    let Some(gate) = opts.gate else {
-        let bytes = encode_mozjpeg(&rgb, decoded.width, decoded.height, 96, MozSubsampling::S444, preset)?;
-        let dec = decode_jpeg_rgb(&bytes)?;
-        let score = eval_ref.evaluate_rgb(&dec)?;
-        return Ok(CodecOutput {
-            bytes,
-            score,
-            strategy: "mozjpeg-archival (4:4:4 Q96 progressive)".to_string(),
-            iterations: 1,
-        });
-    };
-
     let mut total_iters = 0u32;
 
     // 1. Primary search: mozjpeg-rs 4:2:0 with trellis quantization + overshoot deringing + progressive.
-    let res_420 = search_mozjpeg(
+    let (mut best, mut best_failed) = search_mozjpeg(
         &rgb,
         decoded.width,
         decoded.height,
@@ -94,15 +107,9 @@ pub fn optimize_jpeg(
     // 2. Smart Chroma Escalation:
     //    If 4:2:0 failed to clear the perceptual gate (or needed Q >= 92, a classic sign of
     //    chroma-subsampling blur on sharp colored edges/text), also search 4:4:4 and pick
-    //    the winner!
-    let mut best = res_420;
-    let needs_444 = match &best {
-        None => true,
-        Some(cand) => !gate.passes(&cand.score) || cand.quality >= 92,
-    };
-
-    if needs_444
-        && let Some(cand_444) = search_mozjpeg(
+    //    the smallest passing candidate!
+    if best.as_ref().is_none_or(|cand| cand.quality >= 92) {
+        let (cand_444, failed_444) = search_mozjpeg(
             &rgb,
             decoded.width,
             decoded.height,
@@ -114,28 +121,27 @@ pub fn optimize_jpeg(
             on_progress,
             78,
             95,
-        )?
-    {
-        best = match best {
-            None => Some(cand_444),
-            Some(prev) => {
-                let prev_ok = gate.passes(&prev.score);
-                let new_ok = gate.passes(&cand_444.score);
-                if new_ok && !prev_ok {
-                    Some(cand_444)
-                } else if new_ok && prev_ok && cand_444.bytes.len() < prev.bytes.len() {
-                    Some(cand_444)
-                } else if !new_ok && !prev_ok && cand_444.score.ssimulacra2 > prev.score.ssimulacra2
-                {
-                    Some(cand_444)
-                } else {
-                    Some(prev)
-                }
-            }
-        };
+        )?;
+        if let Some(score) = failed_444
+            && best_failed.is_none_or(|prev| score.ssimulacra2 > prev.ssimulacra2)
+        {
+            best_failed = Some(score);
+        }
+        if let Some(cand) = cand_444
+            && best
+                .as_ref()
+                .is_none_or(|prev| cand.bytes.len() < prev.bytes.len())
+        {
+            best = Some(cand);
+        }
     }
 
-    let winner = best.ok_or_else(|| anyhow::anyhow!("JPEG encoding produced no valid candidate"))?;
+    let winner = best.ok_or(JpegQualityGateError {
+        gate,
+        best_score: best_failed,
+        iterations: total_iters,
+    })?;
+
     let sub_label = match winner.subsampling {
         MozSubsampling::S444 => "4:4:4",
         _ => "4:2:0",
@@ -161,6 +167,8 @@ struct JpegCandidate {
 }
 
 /// Binary search `mozjpeg-rs` quality to find the lowest bitrate passing [`PerceptualGate`].
+///
+/// Only returns `Some(candidate)` when `gate.passes(&candidate.score)` is true.
 #[allow(clippy::too_many_arguments)]
 fn search_mozjpeg(
     rgb: &[u8],
@@ -174,76 +182,48 @@ fn search_mozjpeg(
     on_progress: crate::ProgressCallback<'_>,
     pct_start: u8,
     pct_end: u8,
-) -> Result<Option<JpegCandidate>> {
-    let mut lo = 42u8;
-    let mut hi = 97u8;
-    let mut best_passing: Option<JpegCandidate> = None;
-    let mut highest_seen: Option<JpegCandidate> = None;
-
-    // 6-step binary search narrows [42..97] to 1 quality point precision!
+) -> Result<(Option<JpegCandidate>, Option<PerceptualScore>)> {
+    // Search the inclusive range, including Q100 when lower qualities fail.
+    // Even the highest quality is eligible only if it passes every threshold.
+    let (mut lo, mut hi) = (42u8, 100u8);
+    let mut best_passing = None;
+    let mut best_failed: Option<PerceptualScore> = None;
     for step in 0..6u8 {
-        if hi <= lo {
+        if lo > hi {
             break;
         }
         let pct = pct_start + ((pct_end - pct_start) as u16 * step as u16 / 6) as u8;
         on_progress(pct, "Finding optimal JPEG quality");
-        let mid = lo + (hi - lo) / 2;
+        let quality = lo + (hi - lo) / 2;
         *iters += 1;
 
-        let bytes = encode_mozjpeg(rgb, width, height, mid, subsampling, preset)?;
+        let bytes = encode_mozjpeg(rgb, width, height, quality, subsampling, preset)?;
         let decoded_rgb = decode_jpeg_rgb(&bytes)?;
 
-        // Fast-path: check SSIMULACRA2 first; only run Butteraugli if SSIM2 passes.
-        let ssim2 = eval_ref.score_ssim2_rgb(&decoded_rgb)?;
-        if ssim2 < gate.min_ssimulacra2 {
-            if step == 5 && best_passing.is_none() {
-                let score = eval_ref.evaluate_rgb(&decoded_rgb)?;
-                highest_seen = Some(JpegCandidate {
-                    bytes,
-                    score,
-                    quality: mid,
-                    subsampling,
-                });
-            }
-            lo = mid.saturating_add(1);
+        // Skip Butteraugli for early rejections. Fully score Q100 for error reporting.
+        if quality < 100 && eval_ref.score_ssim2_rgb(&decoded_rgb)? < gate.min_ssimulacra2 {
+            lo = quality + 1;
             continue;
         }
 
         let score = eval_ref.evaluate_rgb(&decoded_rgb)?;
-        let cand = JpegCandidate {
-            bytes,
-            score,
-            quality: mid,
-            subsampling,
-        };
-
         if gate.passes(&score) {
-            best_passing = Some(cand);
-            hi = mid; // Push for smaller file size!
+            best_passing = Some(JpegCandidate {
+                bytes,
+                score,
+                quality,
+                subsampling,
+            });
+            hi = quality - 1;
         } else {
-            highest_seen = Some(cand);
-            lo = mid.saturating_add(1);
+            if best_failed.is_none_or(|prev| score.ssimulacra2 > prev.ssimulacra2) {
+                best_failed = Some(score);
+            }
+            lo = quality + 1;
         }
     }
 
-    if best_passing.is_none() {
-        *iters += 1;
-        let bytes = encode_mozjpeg(rgb, width, height, 97, subsampling, preset)?;
-        let decoded_rgb = decode_jpeg_rgb(&bytes)?;
-        let score = eval_ref.evaluate_rgb(&decoded_rgb)?;
-        let cand = JpegCandidate {
-            bytes,
-            score,
-            quality: 97,
-            subsampling,
-        };
-        if gate.passes(&score) {
-            return Ok(Some(cand));
-        }
-        return Ok(Some(cand).or(highest_seen));
-    }
-
-    Ok(best_passing)
+    Ok((best_passing, best_failed))
 }
 
 fn encode_mozjpeg(

@@ -124,6 +124,7 @@ smol-img serve --port 3000
 
 - Default to `preset: "balanced"` for general web assets (SSIMULACRA2 >= 82, Butteraugli 3-norm <= 1.55 — matches or beats TinyPNG with no visible quality loss).
 - Use `preset: "visually-lossless"` (SSIMULACRA2 >= 88, Butteraugli 3-norm <= 1.15) for crisp hero illustrations, photography, or design-critical assets.
-- Use `preset: "lossless"` when bit-for-bit pixel identity is required (SSIMULACRA2 = 100.0).
+- With `preset: "lossless"`, JPEG input stays byte-for-byte identical. To convert other formats to JPEG, choose a perceptual preset. Custom thresholds cannot be combined with lossless mode.
+- The CLI preserves subfolders for directory inputs under `--out-dir`. It rejects duplicate destinations before writing. Use `--overwrite` to replace existing outputs or `--in-place` to update source files.
 - `smol-img` never inflates files: if an image is already optimal in its format, the original bytes are preserved untouched.
 - For Next.js apps: inspect `package.json` and `next.config.*` first. If the app uses Webpack, wrap the config with `withSmolImg()`. If it uses Turbopack (`next build --turbopack` or Next.js 16 default) or serves images from `public/`, add `"postbuild": "smol-img-next --dir out"` (for static export) or `"prebuild": "smol-img-next --dir public"`.

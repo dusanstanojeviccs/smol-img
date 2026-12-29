@@ -383,10 +383,11 @@ fn encode_lossless_png(
     decoded: &DecodedImage,
     oxi_opts: &Options,
 ) -> Result<Vec<u8>> {
-    // Only optimize raw original PNG bytes directly if no ICC→sRGB pixel conversion occurred;
-    // otherwise re-encode from the color-managed sRGB pixels (stripping the heavy iCCP chunk
-    // while keeping browser rendering 100% color-accurate).
+    // Only optimize raw original PNG bytes directly if neither ICC→sRGB pixel conversion nor
+    // EXIF orientation normalization occurred; otherwise re-encode from the normalized sRGB
+    // pixels so stripping metadata chunks never alters rendered color or geometry.
     if !decoded.icc_converted
+        && !decoded.orientation_applied
         && let Some(bytes) = orig_bytes
         && let Ok(optimized) = oxipng::optimize_from_memory(bytes, oxi_opts)
     {

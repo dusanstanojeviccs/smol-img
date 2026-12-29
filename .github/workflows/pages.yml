@@ -7,6 +7,8 @@ on:
       - 'src/**'
       - 'assets/**'
       - 'scripts/build_demo.py'
+      - 'tests/test_demo.py'
+      - 'tests/requirements.txt'
       - 'scripts/install.sh'
       - 'llms.txt'
       - 'Cargo.toml'
@@ -37,13 +39,19 @@ jobs:
         with:
           key: wasm-pages
 
-      - name: Install clang for freestanding libdeflate wasm32
-        run: sudo apt-get update && sudo apt-get install -y clang
+      - name: Install build and browser test dependencies
+        run: sudo apt-get update && sudo apt-get install -y clang python3-venv
 
       - name: Build single-HTML WASM demo, CNAME, llms.txt & installer
         run: |
           python3 scripts/build_demo.py
           ls -lh docs/index.html docs/og.png docs/install.sh docs/llms.txt docs/llm.txt docs/CNAME
+
+      - name: Test the compiled site in Chrome
+        run: |
+          python3 -m venv "$RUNNER_TEMP/demo-tests"
+          "$RUNNER_TEMP/demo-tests/bin/pip" install -r tests/requirements.txt
+          "$RUNNER_TEMP/demo-tests/bin/python" tests/test_demo.py
 
       - uses: actions/configure-pages@v5
 

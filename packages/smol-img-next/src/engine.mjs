@@ -77,7 +77,8 @@ export async function minifyBuffer(input, options = {}) {
 
 function cacheKey(buf, options) {
   const h = crypto.createHash('sha256');
-  h.update('smol-img-next-v1:');
+  // Invalidate cached JPEGs from the pre-orientation, unchecked quality search.
+  h.update('smol-img-next-v2:');
   h.update(String(options.preset || 'balanced'));
   h.update(':');
   h.update(String(options.format || 'original'));

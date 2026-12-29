@@ -1,8 +1,9 @@
 //! smol-img CLI — Melt your image bytes with zero perceptible quality loss!
 
+use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -10,7 +11,6 @@ use rayon::prelude::*;
 use walkdir::WalkDir;
 
 use smol_img::codecs::ImageFormat;
-use smol_img::metrics::PerceptualGate;
 use smol_img::{MinifyConfig, MinifyResult, Preset, compare_image_bytes, minify_bytes};
 
 #[derive(Parser)]
@@ -73,13 +73,17 @@ enum Commands {
         #[arg(required = true)]
         inputs: Vec<PathBuf>,
 
-        /// Output directory (if omitted and not --in-place, writes alongside as <name>.smol.<ext>)
+        /// Write here and preserve subfolders. Otherwise use <name>.smol.<ext> beside each input
         #[arg(short, long)]
         out_dir: Option<PathBuf>,
 
         /// Overwrite input files in place
-        #[arg(long)]
+        #[arg(long, conflicts_with = "out_dir")]
         in_place: bool,
+
+        /// Replace existing output files. Two inputs may never share one output
+        #[arg(long)]
+        overwrite: bool,
 
         /// Perceptual quality preset
         #[arg(short, long, value_enum, default_value_t = CliPreset::VisuallyLossless)]
@@ -153,6 +157,7 @@ async fn main() -> Result<()> {
             inputs,
             out_dir,
             in_place,
+            overwrite,
             preset,
             format,
             ultra,
@@ -161,28 +166,22 @@ async fn main() -> Result<()> {
             json,
         } => {
             let p: Preset = preset.into();
-            let custom_gate = if min_ssim2.is_some() || max_butteraugli.is_some() {
-                let base = p.gate().unwrap_or(PerceptualGate::VISUALLY_LOSSLESS);
-                Some(PerceptualGate {
-                    min_ssimulacra2: min_ssim2.unwrap_or(base.min_ssimulacra2),
-                    max_butteraugli_pnorm3: max_butteraugli.unwrap_or(base.max_butteraugli_pnorm3),
-                    max_butteraugli_max: max_butteraugli
-                        .map(|v| (v * 2.3).max(2.0))
-                        .unwrap_or(base.max_butteraugli_max),
-                })
-            } else {
-                None
-            };
-
             let config = MinifyConfig {
                 preset: p,
-                custom_gate,
+                custom_gate: p.custom_gate(min_ssim2, max_butteraugli),
                 output_format: format.map(Into::into),
                 ultra,
                 never_inflate: true,
             };
 
-            cmd_compress(&inputs, out_dir.as_deref(), in_place, config, json)?;
+            cmd_compress(
+                &inputs,
+                out_dir.as_deref(),
+                in_place,
+                overwrite,
+                config,
+                json,
+            )?;
         }
         Commands::Compare {
             original,
@@ -240,69 +239,50 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+struct CollectedInput {
+    path: PathBuf,
+    base_dir: Option<PathBuf>,
+}
+
+struct PlannedJob {
+    input: PathBuf,
+    output: PathBuf,
+    format: ImageFormat,
+    replace: bool,
+}
+
 fn cmd_compress(
     inputs: &[PathBuf],
     out_dir: Option<&Path>,
     in_place: bool,
+    overwrite: bool,
     config: MinifyConfig,
     json: bool,
 ) -> Result<()> {
-    let files = collect_image_files(inputs);
-    anyhow::ensure!(
-        !files.is_empty(),
-        "No supported images (PNG, JPEG, WebP) found"
-    );
-
-    if let Some(dir) = out_dir {
-        fs::create_dir_all(dir)?;
-    }
-
-    let total_orig = AtomicUsize::new(0);
-    let total_mini = AtomicUsize::new(0);
-
-    let results: Vec<(PathBuf, PathBuf, Result<MinifyResult>)> = files
+    let jobs = plan_outputs(inputs, out_dir, in_place, overwrite, config.output_format)?;
+    let results: Vec<_> = jobs
         .par_iter()
-        .map(|path| {
-            let input_bytes = match fs::read(path) {
-                Ok(b) => b,
-                Err(e) => return (path.clone(), path.clone(), Err(e.into())),
-            };
-            match minify_bytes(&input_bytes, config) {
-                Ok(res) => {
-                    let out_path = resolve_output_path(
-                        path,
-                        out_dir,
-                        in_place,
-                        res.output_format.extension(),
-                    );
-                    if let Err(e) = fs::write(&out_path, &res.bytes) {
-                        return (path.clone(), out_path, Err(e.into()));
-                    }
-                    total_orig.fetch_add(res.original_bytes, Ordering::Relaxed);
-                    total_mini.fetch_add(res.minified_bytes, Ordering::Relaxed);
-                    (path.clone(), out_path, Ok(res))
-                }
-                Err(e) => (path.clone(), path.clone(), Err(e)),
-            }
-        })
+        .map(|job| compress_file(job, config))
         .collect();
+    let errors = results.iter().filter(|r| r.is_err()).count();
 
     if json {
         let mut records = Vec::new();
-        for (inp, out, res) in &results {
+        for (job, res) in jobs.iter().zip(&results) {
             match res {
                 Ok(r) => records.push(serde_json::json!({
-                    "input": inp,
-                    "output": out,
+                    "input": job.input.to_string_lossy(),
+                    "output": job.output.to_string_lossy(),
                     "result": r,
                 })),
                 Err(e) => records.push(serde_json::json!({
-                    "input": inp,
+                    "input": job.input.to_string_lossy(),
                     "error": format!("{e:#}"),
                 })),
             }
         }
         println!("{}", serde_json::to_string_pretty(&records)?);
+        anyhow::ensure!(errors == 0, "{errors} image(s) failed");
         return Ok(());
     }
 
@@ -312,19 +292,18 @@ fn cmd_compress(
     );
     println!("{}", "-".repeat(110));
 
-    let mut errors = 0usize;
-    for (inp, _out, res) in &results {
-        let name = inp
+    let (mut orig, mut mini) = (0, 0);
+    for (job, res) in jobs.iter().zip(&results) {
+        let name = job
+            .input
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("image");
-        let short_name = if name.len() > 27 {
-            format!("...{}", &name[name.len() - 24..])
-        } else {
-            name.to_string()
-        };
+        let short_name = truncate_filename(name, 27);
         match res {
             Ok(r) => {
+                orig += r.original_bytes;
+                mini += r.minified_bytes;
                 println!(
                     "{:<28} {:>10} {:>10} {:>7.1}% {:>7.1} {:>7.2} {:>5}ms  {}",
                     short_name,
@@ -338,14 +317,11 @@ fn cmd_compress(
                 );
             }
             Err(e) => {
-                errors += 1;
                 eprintln!("{:<28} ERROR: {e:#}", short_name);
             }
         }
     }
 
-    let orig = total_orig.load(Ordering::Relaxed);
-    let mini = total_mini.load(Ordering::Relaxed);
     let saved = orig.saturating_sub(mini);
     let pct = if orig > 0 {
         (saved as f64 / orig as f64) * 100.0
@@ -367,21 +343,44 @@ fn cmd_compress(
         }
     );
 
+    anyhow::ensure!(errors == 0, "{errors} image(s) failed");
     Ok(())
 }
 
-fn collect_image_files(inputs: &[PathBuf]) -> Vec<PathBuf> {
+fn compress_file(job: &PlannedJob, config: MinifyConfig) -> Result<MinifyResult> {
+    let bytes = fs::read(&job.input)?;
+    let mut result = minify_bytes(&bytes, config)?;
+    anyhow::ensure!(
+        result.output_format == job.format,
+        "Input format changed during compression"
+    );
+    if job.input != job.output || !result.kept_original {
+        write_output_file(&job.output, &result.bytes, job.replace)
+            .with_context(|| format!("Failed to write {}", job.output.display()))?;
+    }
+    // Only the summary is needed after writing. Release image data as each job finishes.
+    result.bytes = Vec::new();
+    Ok(result)
+}
+
+fn collect_image_files(inputs: &[PathBuf]) -> Vec<CollectedInput> {
     let mut out = Vec::new();
     for path in inputs {
         if path.is_file() {
-            out.push(path.clone());
+            out.push(CollectedInput {
+                path: path.clone(),
+                base_dir: None,
+            });
         } else if path.is_dir() {
             for entry in WalkDir::new(path).into_iter().filter_map(|e| e.ok()) {
                 if entry.file_type().is_file()
                     && let Some(ext) = entry.path().extension().and_then(|s| s.to_str())
                     && ImageFormat::from_str_loose(ext).is_some()
                 {
-                    out.push(entry.into_path());
+                    out.push(CollectedInput {
+                        path: entry.into_path(),
+                        base_dir: Some(path.clone()),
+                    });
                 }
             }
         }
@@ -389,19 +388,153 @@ fn collect_image_files(inputs: &[PathBuf]) -> Vec<PathBuf> {
     out
 }
 
-fn resolve_output_path(input: &Path, out_dir: Option<&Path>, in_place: bool, ext: &str) -> PathBuf {
-    let stem = input
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("image");
-    if let Some(dir) = out_dir {
-        return dir.join(format!("{stem}.{ext}"));
+/// Resolve all destinations before starting any parallel writes, including conversions.
+fn plan_outputs(
+    inputs: &[PathBuf],
+    out_dir: Option<&Path>,
+    in_place: bool,
+    overwrite: bool,
+    forced_format: Option<ImageFormat>,
+) -> Result<Vec<PlannedJob>> {
+    let files = collect_image_files(inputs);
+    anyhow::ensure!(
+        !files.is_empty(),
+        "No supported images (PNG, JPEG, WebP) found"
+    );
+    let sources = files
+        .iter()
+        .map(|f| path_key(&f.path))
+        .collect::<Result<HashSet<_>>>()?;
+    let mut seen = HashMap::new();
+    let mut jobs = Vec::with_capacity(files.len());
+    for file in files {
+        let input = file.path;
+        let format = match forced_format {
+            Some(fmt) => fmt,
+            None => {
+                // Use the same magic bytes as minify_bytes, even for mislabeled files.
+                let mut header = Vec::with_capacity(32);
+                fs::File::open(&input)
+                    .with_context(|| format!("Failed to open {}", input.display()))?
+                    .take(32)
+                    .read_to_end(&mut header)?;
+                ImageFormat::detect(&header)
+                    .with_context(|| format!("Unsupported image format in {}", input.display()))?
+            }
+        };
+        let ext = format.extension();
+        let output = if let Some(dir) = out_dir {
+            let relative = match file.base_dir {
+                Some(base) => input.strip_prefix(base)?,
+                None => Path::new(input.file_name().context("Missing input filename")?),
+            };
+            dir.join(relative).with_extension(ext)
+        } else if in_place {
+            // Keep the actual input path for aliases like .jpeg or .JPG.
+            if input
+                .extension()
+                .and_then(|s| s.to_str())
+                .and_then(ImageFormat::from_str_loose)
+                == Some(format)
+            {
+                input.clone()
+            } else {
+                input.with_extension(ext)
+            }
+        } else {
+            input.with_extension(format!("smol.{ext}"))
+        };
+
+        let key = path_key(&output)?;
+        if let Some(first) = seen.insert(key.clone(), input.clone()) {
+            anyhow::bail!(
+                "Output path collision: {} and {} both resolve to {}. Pass a parent directory to preserve relative paths, or use distinct output locations.",
+                first.display(),
+                input.display(),
+                output.display()
+            );
+        }
+        let replace = overwrite || (in_place && input == output);
+        anyhow::ensure!(
+            !output.is_dir(),
+            "Output {} is a directory",
+            output.display()
+        );
+        anyhow::ensure!(
+            !sources.contains(&key) || path_key(&input)? == key,
+            "Output {} would overwrite another input in the batch",
+            output.display()
+        );
+        anyhow::ensure!(
+            replace || !(output.try_exists()? || output.is_symlink()),
+            "Refusing to overwrite existing output file: {} (pass --overwrite to replace it)",
+            output.display()
+        );
+        jobs.push(PlannedJob {
+            input,
+            output,
+            format,
+            replace,
+        });
     }
-    if in_place {
-        return input.with_extension(ext);
+    Ok(jobs)
+}
+
+/// Resolve relative paths and existing directory aliases even for a new output tree.
+fn path_key(path: &Path) -> Result<PathBuf> {
+    let absolute = std::path::absolute(path)?;
+    let mut dir = absolute.parent().context("Missing parent directory")?;
+    while !dir.try_exists()? {
+        dir = dir.parent().context("Missing parent directory")?;
     }
-    let parent = input.parent().unwrap_or_else(|| Path::new("."));
-    parent.join(format!("{stem}.smol.{ext}"))
+    let key = dir.canonicalize()?.join(absolute.strip_prefix(dir)?);
+    #[cfg(any(windows, target_os = "macos"))]
+    let key = PathBuf::from(key.to_string_lossy().to_lowercase());
+    Ok(key)
+}
+
+/// Stage a complete file next to its destination. The no-clobber operation also
+/// protects against a destination created between planning and publication.
+fn write_output_file(path: &Path, bytes: &[u8], replace: bool) -> Result<()> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)?;
+    let existing = if replace && path.try_exists()? {
+        Some(path.metadata()?.permissions())
+    } else {
+        None
+    };
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".smol-img-");
+    #[cfg(unix)]
+    if existing.is_none() {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o666));
+    }
+    let mut staged = builder.tempfile_in(parent)?;
+    staged.write_all(bytes)?;
+    if replace {
+        if let Some(permissions) = existing {
+            staged.as_file().set_permissions(permissions)?;
+        }
+        staged.persist(path)?;
+    } else {
+        staged.persist_noclobber(path)?;
+    }
+    Ok(())
+}
+
+fn truncate_filename(name: &str, max_chars: usize) -> String {
+    let count = name.chars().count();
+    if count <= max_chars {
+        name.to_string()
+    } else {
+        let keep = max_chars.saturating_sub(3);
+        let suffix: String = name.chars().skip(count - keep).collect();
+        format!("...{suffix}")
+    }
 }
 
 fn fmt_bytes(b: usize) -> String {

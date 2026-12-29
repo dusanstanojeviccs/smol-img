@@ -1,6 +1,6 @@
 //! Built-in Smol Web App & REST API server (Axum).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::net::SocketAddr;
 use std::sync::{
@@ -22,7 +22,6 @@ use serde::{Deserialize, Serialize};
 use tower_http::cors::CorsLayer;
 
 use crate::codecs::ImageFormat;
-use crate::metrics::PerceptualGate;
 use crate::{MinifyConfig, MinifyResult, Preset, compare_image_bytes, minify_bytes};
 
 const INDEX_HTML: &str = include_str!("web/index.html");
@@ -160,22 +159,9 @@ fn build_config(
         }
     });
 
-    let custom_gate = if min_ssim2.is_some() || max_butteraugli.is_some() {
-        let base = preset.gate().unwrap_or(PerceptualGate::VISUALLY_LOSSLESS);
-        Some(PerceptualGate {
-            min_ssimulacra2: min_ssim2.unwrap_or(base.min_ssimulacra2),
-            max_butteraugli_pnorm3: max_butteraugli.unwrap_or(base.max_butteraugli_pnorm3),
-            max_butteraugli_max: max_butteraugli
-                .map(|v| (v * 2.3).max(2.0))
-                .unwrap_or(base.max_butteraugli_max),
-        })
-    } else {
-        None
-    };
-
     MinifyConfig {
         preset,
-        custom_gate,
+        custom_gate: preset.custom_gate(min_ssim2, max_butteraugli),
         output_format,
         ultra,
         never_inflate: true,
@@ -366,7 +352,7 @@ async fn api_zip(State(state): State<Arc<AppState>>, Json(req): Json<ZipRequest>
             .iter()
             .filter_map(|id| {
                 map.get(id)
-                    .map(|i| (sanitize_filename(&i.filename), i.minified_bytes.clone()))
+                    .map(|i| (i.filename.clone(), i.minified_bytes.clone()))
             })
             .collect()
     };
@@ -375,34 +361,49 @@ async fn api_zip(State(state): State<Arc<AppState>>, Json(req): Json<ZipRequest>
         return error_json(StatusCode::BAD_REQUEST, "No valid images selected".into());
     }
 
-    let mut cursor = std::io::Cursor::new(Vec::new());
-    {
-        let mut zip = zip::ZipWriter::new(&mut cursor);
-        let options = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Stored);
-        let mut seen = HashMap::<String, usize>::new();
-        for (name, data) in items {
-            let count = seen.entry(name.clone()).or_insert(0);
-            *count += 1;
-            let unique_name = if *count == 1 {
-                name
-            } else {
-                format!("{count}_{name}")
-            };
-            if zip.start_file(unique_name, options).is_ok() {
-                let _ = zip.write_all(&data);
-            }
+    let bytes = match build_zip(items) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            return error_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("ZIP failed: {e}"),
+            );
         }
-        let _ = zip.finish();
-    }
-
+    };
     let mut headers = HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, "application/zip".parse().unwrap());
     headers.insert(
         header::CONTENT_DISPOSITION,
         "attachment; filename=\"smol-melted.zip\"".parse().unwrap(),
     );
-    (StatusCode::OK, headers, cursor.into_inner()).into_response()
+    (StatusCode::OK, headers, bytes).into_response()
+}
+
+fn build_zip(mut items: Vec<(String, Vec<u8>)>) -> Result<Vec<u8>> {
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    // Keep Unicode in the ZIP and reserve all supplied names before numbering duplicates.
+    for (name, _) in &mut items {
+        *name = name.replace(['/', '\\', ':', '\0'], "_");
+    }
+    let mut reserved: HashSet<_> = items.iter().map(|(name, _)| name.clone()).collect();
+    let mut counts = HashMap::<String, usize>::new();
+    for (name, data) in items {
+        let n = counts.entry(name.clone()).or_default();
+        *n += 1;
+        let mut unique = name.clone();
+        if *n > 1 {
+            unique = format!("{n}_{name}");
+            while !reserved.insert(unique.clone()) {
+                *n += 1;
+                unique = format!("{n}_{name}");
+            }
+        }
+        zip.start_file(unique, options)?;
+        zip.write_all(&data)?;
+    }
+    Ok(zip.finish()?.into_inner())
 }
 
 async fn api_compare(mut multipart: Multipart) -> Response {
@@ -488,4 +489,31 @@ fn sanitize_filename(name: &str) -> String {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Cursor, Read};
+
+    #[test]
+    fn zip_reserves_existing_names_and_preserves_unicode() {
+        let bytes = build_zip(vec![
+            ("same.png".into(), vec![1]),
+            ("same.png".into(), vec![2]),
+            ("2_same.png".into(), vec![3]),
+            ("α🦀.png".into(), vec![4]),
+        ])
+        .unwrap();
+        let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        assert_eq!(zip.len(), 4);
+        for (i, name) in ["same.png", "3_same.png", "2_same.png", "α🦀.png"]
+            .iter()
+            .enumerate()
+        {
+            let mut data = Vec::new();
+            zip.by_name(name).unwrap().read_to_end(&mut data).unwrap();
+            assert_eq!(data, [i as u8 + 1]);
+        }
+    }
 }

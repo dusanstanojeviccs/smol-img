@@ -27,6 +27,7 @@ cli = [
     "dep:tower-http",
     "dep:zip",
     "dep:rayon",
+    "dep:tempfile",
 ]
 
 [dependencies]
@@ -52,6 +53,7 @@ axum = { version = "0.8", features = ["multipart"], optional = true }
 tokio = { version = "1.44", features = ["rt-multi-thread", "macros", "net", "signal"], optional = true }
 tower-http = { version = "0.6", features = ["cors", "limit"], optional = true }
 zip = { version = "2.2", default-features = false, features = ["deflate"], optional = true }
+tempfile = { version = "3", optional = true }
 
 # Native multi-threaded SIMD + libwebp backend (all MIT/BSD/Apache-2.0)
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

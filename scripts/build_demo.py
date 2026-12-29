@@ -32,6 +32,7 @@ def main() -> None:
             [
                 "cargo",
                 "build",
+                "--locked",
                 "--target",
                 "wasm32-unknown-unknown",
                 "--profile",

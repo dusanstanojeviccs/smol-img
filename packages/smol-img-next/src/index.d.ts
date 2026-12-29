@@ -27,11 +27,12 @@ export interface SmolMinifyResult {
     minified_bytes: number;
     saved_bytes: number;
     saved_percent: number;
+    kept_original: boolean;
     score: {
       ssimulacra2: number;
       butteraugli_pnorm3: number;
       butteraugli_max: number;
-      psnr_db: number;
+      psnr_db: number | null;
     };
     verdict: string;
     strategy: string;

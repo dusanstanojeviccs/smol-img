@@ -8,8 +8,8 @@ use std::io::Cursor;
 
 use anyhow::{Context, Result};
 use image::{
-    DynamicImage, ImageDecoder, ImageFormat as ImgCrateFormat,
-    codecs::{jpeg::JpegDecoder, png::PngDecoder, webp::WebPDecoder},
+    DynamicImage, ImageDecoder, ImageFormat as ImgCrateFormat, ImageReader,
+    codecs::webp::WebPDecoder, metadata::Orientation,
 };
 use moxcms::{ColorProfile, DataColorSpace, Layout, TransformOptions};
 use serde::{Deserialize, Serialize};
@@ -72,21 +72,18 @@ pub struct DecodedImage {
     /// True if pixels were color-managed from an embedded non-sRGB ICC profile (e.g. Display P3)
     /// into standard sRGB.
     pub icc_converted: bool,
+    /// True if a non-identity EXIF orientation transform was baked into the pixel buffer.
+    pub orientation_applied: bool,
 }
 
-/// Extract an embedded ICC color profile from PNG, JPEG, or WebP bytes (if present).
-fn extract_icc_profile(bytes: &[u8], format: ImageFormat) -> Option<Vec<u8>> {
-    match format {
-        ImageFormat::Png => PngDecoder::new(Cursor::new(bytes))
-            .ok()
-            .and_then(|mut d| d.icc_profile().ok().flatten()),
-        ImageFormat::Jpeg => JpegDecoder::new(Cursor::new(bytes))
-            .ok()
-            .and_then(|mut d| d.icc_profile().ok().flatten()),
-        ImageFormat::Webp => WebPDecoder::new(Cursor::new(bytes))
-            .ok()
-            .and_then(|mut d| d.icc_profile().ok().flatten()),
-    }
+/// Extract an embedded ICC profile and EXIF orientation from WebP bytes.
+fn extract_webp_metadata(bytes: &[u8]) -> (Option<Vec<u8>>, Orientation) {
+    let Ok(mut decoder) = WebPDecoder::new(Cursor::new(bytes)) else {
+        return (None, Orientation::NoTransforms);
+    };
+    let icc = decoder.icc_profile().ok().flatten();
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    (icc, orientation)
 }
 
 /// Convert packed RGBA8 pixels from an embedded RGB ICC profile (such as Display P3 or Adobe RGB)
@@ -129,39 +126,52 @@ fn convert_rgba_icc_to_srgb(rgba: &mut [u8], icc_bytes: &[u8]) -> bool {
 }
 
 /// Decode PNG, JPEG, or WebP bytes into sRGB RGBA8 pixels (automatically applying
-/// ICC → sRGB color management when an embedded non-sRGB ICC profile is present).
+/// EXIF orientation to match displayed geometry and ICC → sRGB color management when an
+/// embedded non-sRGB ICC profile is present).
 pub fn decode_to_rgba(bytes: &[u8], format: ImageFormat) -> Result<DecodedImage> {
-    let icc_profile = extract_icc_profile(bytes, format);
-
-    let img: DynamicImage = match format {
-        #[cfg(not(target_arch = "wasm32"))]
+    let (mut img, icc_profile, orientation) = match format {
         ImageFormat::Webp => {
-            let dec = ::webp::Decoder::new(bytes)
+            let (icc, orientation) = extract_webp_metadata(bytes);
+            #[cfg(not(target_arch = "wasm32"))]
+            let img = ::webp::Decoder::new(bytes)
                 .decode()
-                .ok_or_else(|| anyhow::anyhow!("Failed to decode WebP image"))?;
-            dec.to_image()
+                .context("Failed to decode WebP image")?
+                .to_image();
+            #[cfg(target_arch = "wasm32")]
+            let img = {
+                let dec = ::oxideav_webp::decode(bytes)
+                    .map_err(|e| anyhow::anyhow!("Failed to decode WebP image: {e:?}"))?;
+                let buf = image::RgbaImage::from_raw(dec.width(), dec.height(), dec.to_rgba8())
+                    .context("Invalid decoded WebP dimensions")?;
+                DynamicImage::ImageRgba8(buf)
+            };
+            (img, icc, orientation)
         }
-        #[cfg(target_arch = "wasm32")]
-        ImageFormat::Webp => {
-            let dec = ::oxideav_webp::decode(bytes)
-                .map_err(|e| anyhow::anyhow!("Failed to decode WebP image: {e:?}"))?;
-            let (w, h) = (dec.width(), dec.height());
-            let raw = dec.to_rgba8();
-            let buf = image::RgbaImage::from_raw(w, h, raw)
-                .ok_or_else(|| anyhow::anyhow!("Invalid decoded WebP dimensions"))?;
-            DynamicImage::ImageRgba8(buf)
-        }
-        ImageFormat::Png => {
-            image::load_from_memory_with_format(bytes, ImgCrateFormat::Png)
-                .context("Failed to decode PNG image")?
-        }
-        ImageFormat::Jpeg => {
-            image::load_from_memory_with_format(bytes, ImgCrateFormat::Jpeg)
-                .context("Failed to decode JPEG image")?
+        ImageFormat::Png | ImageFormat::Jpeg => {
+            let fmt = if format == ImageFormat::Png {
+                ImgCrateFormat::Png
+            } else {
+                ImgCrateFormat::Jpeg
+            };
+            let mut decoder = ImageReader::with_format(Cursor::new(bytes), fmt)
+                .into_decoder()
+                .with_context(|| format!("Failed to open {fmt:?} image"))?;
+            // Retain ImageReader::decode's allocation limit while reading metadata first.
+            let mut limits = image::Limits::default();
+            limits.reserve(decoder.total_bytes())?;
+            decoder.set_limits(limits)?;
+            let icc = decoder.icc_profile().ok().flatten();
+            let orientation = decoder
+                .orientation()
+                .context("Failed to read EXIF orientation")?;
+            let img = DynamicImage::from_decoder(decoder)
+                .with_context(|| format!("Failed to decode {fmt:?} image"))?;
+            (img, icc, orientation)
         }
     };
 
-    let rgba_img = img.to_rgba8();
+    img.apply_orientation(orientation);
+    let rgba_img = img.into_rgba8();
     let (width, height) = rgba_img.dimensions();
     let mut rgba = rgba_img.into_raw();
 
@@ -177,6 +187,7 @@ pub fn decode_to_rgba(bytes: &[u8], format: ImageFormat) -> Result<DecodedImage>
         rgba,
         has_alpha,
         icc_converted,
+        orientation_applied: orientation != Orientation::NoTransforms,
     })
 }
 

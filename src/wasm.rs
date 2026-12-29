@@ -27,6 +27,8 @@ struct WasmMinifyOpts {
     preset: Option<String>,
     format: Option<String>,
     ultra: Option<bool>,
+    min_ssim2: Option<f64>,
+    max_butteraugli: Option<f64>,
 }
 
 /// Allocate `len` bytes in WASM linear memory for passing inputs from JS.
@@ -86,7 +88,7 @@ fn store_err(msg: &str) -> i32 {
 /// Minify an image in WASM.
 ///
 /// - `in_ptr`, `in_len`: raw input PNG/JPEG/WebP bytes
-/// - `opts_ptr`, `opts_len`: UTF-8 JSON `{ "preset": "...", "format": "...", "ultra": false }`
+/// - `opts_ptr`, `opts_len`: UTF-8 JSON options (`preset`, `format`, `ultra`, `min_ssim2`, `max_butteraugli`)
 ///
 /// Returns `0` on success (result buffer = `[u32 json_len][MinifyResult JSON][output bytes]`),
 /// or `-1` on error (result buffer = UTF-8 error message).
@@ -132,7 +134,7 @@ pub unsafe extern "C" fn wasm_minify(
 
     let config = MinifyConfig {
         preset,
-        custom_gate: None,
+        custom_gate: preset.custom_gate(parsed.min_ssim2, parsed.max_butteraugli),
         output_format,
         ultra: parsed.ultra.unwrap_or(false),
         never_inflate: true,

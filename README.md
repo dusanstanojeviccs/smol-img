@@ -55,6 +55,10 @@ smol-img mcp
 smol-img serve --port 3000
 ```
 
+When you pass a directory, `--out-dir` preserves its subfolders. For individual files, it uses the filenames directly. If two inputs would share an output path, the whole batch stops before writing. Existing files are protected unless you pass `--overwrite` or explicitly use `--in-place` on the source.
+
+JPEGs keep their original bytes under `--preset lossless`. Converting another format to JPEG requires a perceptual preset. If no candidate meets the requested quality thresholds, smol-img keeps the original for same-format output and reports an error for conversions. Dimensions and comparisons account for EXIF orientation.
+
 ### Next.js Plugin (`smol-img-next`)
 
 ```sh
@@ -72,6 +76,10 @@ export default withSmolImg({ /* your Next.js config */ });
 Point any AI coding agent at **[`https://smol-img.com/llms.txt`](https://smol-img.com/llms.txt)** (also `/llm.txt`) for zero-guesswork setup of the CLI, local MCP server, and Next.js plugin.
 
 Or build from source: `cargo build --release` (and `python3 scripts/build_demo.py` to rebuild [`docs/index.html`](docs/index.html)).
+
+### Regression tests
+
+Run `cargo test --release --locked` for the native engine and CLI. After building the demo, run `npm test --prefix packages/smol-img-next` for the plugin. To test the compiled site with Chrome or Chromium installed, use a Python virtual environment with `pip install -r tests/requirements.txt` and run `python tests/test_demo.py`. Set `SMOL_DEMO_URL` to check a deployed copy.
 
 See [RESEARCH.md](RESEARCH.md) for the perceptual metric research behind Smol.
 

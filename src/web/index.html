@@ -849,17 +849,27 @@ function buildStoredZip(files) {
   const enc = new TextEncoder();
   const localParts = [], centralParts = [];
   let offset = 0;
-  const seen = new Map();
+  // Reserve input names first so duplicates cannot claim an existing "2_photo.jpg".
+  const reserved = new Set(files.map(f => f.name));
+  const counts = new Map();
   for (const f of files) {
-    const n = (seen.get(f.name) || 0) + 1;
-    seen.set(f.name, n);
-    const nameBytes = enc.encode(n === 1 ? f.name : `${n}_${f.name}`);
+    let name = f.name;
+    let n = counts.get(name) || 0;
+    if (n) {
+      const split = name.lastIndexOf('/') + 1;
+      const dir = name.slice(0, split), base = name.slice(split);
+      do { name = `${dir}${++n}_${base}`; } while (reserved.has(name));
+      reserved.add(name);
+    }
+    counts.set(f.name, n || 1);
+    const nameBytes = enc.encode(name);
     const data = f.bytes;
     const crc = crc32(data);
     const lh = new Uint8Array(30 + nameBytes.length);
     const lv = new DataView(lh.buffer);
     lv.setUint32(0, 0x04034b50, true);
     lv.setUint16(4, 20, true);
+    lv.setUint16(6, 0x0800, true); // UTF-8 filenames in both ZIP headers
     lv.setUint32(14, crc, true);
     lv.setUint32(18, data.length, true);
     lv.setUint32(22, data.length, true);
@@ -872,6 +882,7 @@ function buildStoredZip(files) {
     cv.setUint32(0, 0x02014b50, true);
     cv.setUint16(4, 20, true);
     cv.setUint16(6, 20, true);
+    cv.setUint16(8, 0x0800, true);
     cv.setUint32(16, crc, true);
     cv.setUint32(20, data.length, true);
     cv.setUint32(24, data.length, true);
@@ -943,10 +954,12 @@ async function extractImagesFromZip(zipFile) {
     const extraLen = view.getUint16(pos + 30, true);
     const commentLen = view.getUint16(pos + 32, true);
     const localOffset = view.getUint32(pos + 42, true);
-    const entryName = dec.decode(u8.subarray(pos + 46, pos + 46 + nameLen));
+    const entryName = dec.decode(u8.subarray(pos + 46, pos + 46 + nameLen))
+      .replaceAll('\\', '/').replace(/^(?:\.\/)+/, '');
     pos += 46 + nameLen + extraLen + commentLen;
 
-    if (entryName.endsWith('/') || !isSupportedImageName(entryName)) continue;
+    if (entryName.split('/').some(part => !part || part === '.' || part === '..')) continue;
+    if (!isSupportedImageName(entryName)) continue;
     if (localOffset + 30 > u8.length || view.getUint32(localOffset, true) !== 0x04034b50) continue;
 
     const lNameLen = view.getUint16(localOffset + 26, true);

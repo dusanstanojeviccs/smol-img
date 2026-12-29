@@ -16,6 +16,11 @@ test('minifyBuffer melts a PNG in WASM with SSIMULACRA2 >= 82', async () => {
   assert.ok(result.score.ssimulacra2 >= 82.0, `SSIM2 too low: ${result.score.ssimulacra2}`);
 });
 
+test('the WASM bundle rejects lossless conversion into JPEG', async () => {
+  const input = fs.readFileSync(MASCOT_PNG);
+  await assert.rejects(minifyBuffer(input, { preset: 'lossless', format: 'jpeg' }), /lossless/i);
+});
+
 test('minifyDirectory caches results by SHA-256 on second run', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'smol-next-test-'));
   const imgDir = path.join(tmp, 'public');
