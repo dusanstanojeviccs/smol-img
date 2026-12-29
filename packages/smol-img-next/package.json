@@ -1,6 +1,6 @@
 {
   "name": "smol-img-next",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Build-time perceptual image minifier plugin for Next.js powered by smol-img (SSIMULACRA2 + Butteraugli WebAssembly engine, zero native deps)",
   "license": "MIT",
   "type": "module",
@@ -13,7 +13,7 @@
     }
   },
   "bin": {
-    "smol-img-next": "./bin/cli.mjs"
+    "smol-img-next": "bin/cli.mjs"
   },
   "files": [
     "src/",
